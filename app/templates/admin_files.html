@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}Files // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">SAMPLE INVENTORY</p>
+    <h1>Files</h1>
+</section>
+
+<section class="panel">
+    <form class="search-form" action="/admin/files" method="get">
+        <input
+            class="text-input"
+            type="search"
+            name="q"
+            value="{{ query }}"
+            placeholder="Search filename, MD5, SHA-1, SHA-256, or ID"
+        >
+        <button type="submit">SEARCH</button>
+    </form>
+
+    {% if request.query_params.get("deleted") %}
+        <div class="success-banner">
+            Deleted {{ request.query_params.get("deleted") }}.
+        </div>
+    {% endif %}
+
+    <div class="result-count">{{ files|length }} result{% if files|length != 1 %}s{% endif %}</div>
+
+    {% if files %}
+    <div class="table-wrap">
+        <table class="file-table">
+            <thead>
+                <tr>
+                    <th>FILENAME</th>
+                    <th>SIZE</th>
+                    <th>SHA256</th>
+                    <th>UPLOADED</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for file in files %}
+                <tr>
+                    <td><a href="/admin/files/{{ file.id }}">{{ file.original_filename }}</a></td>
+                    <td>{{ "%.2f"|format(file.size / 1048576) }} MiB</td>
+                    <td class="hash">{{ file.sha256[:20] }}…</td>
+                    <td>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                    <td><a class="small-action" href="/admin/files/{{ file.id }}">DETAILS</a></td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty-state">No matching files.</div>
+    {% endif %}
+</section>
+{% endblock %}

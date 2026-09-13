@@ -1,0 +1,32 @@
+[Unit]
+Description=MARE DropZone
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dropzone
+Group=dropzone
+WorkingDirectory=/opt/dropzone
+EnvironmentFile=/etc/dropzone/dropzone.env
+Environment=TMPDIR=/srv/dropzone/tmp
+ExecStart=/opt/dropzone/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0027
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/srv/dropzone/files /srv/dropzone/tmp /var/lib/dropzone /var/log/dropzone
+
+[Install]
+WantedBy=multi-user.target

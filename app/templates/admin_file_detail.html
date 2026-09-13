@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+
+{% block title %}{{ file.original_filename }} // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">SAMPLE DETAIL</p>
+    <h1 class="filename-heading">{{ file.original_filename }}</h1>
+</section>
+
+<section class="panel">
+    <div class="panel-title">METADATA</div>
+
+    {% if not file_present %}
+    <div class="form-error">WARNING: The database record exists but the stored file is missing from disk.</div>
+    {% endif %}
+
+    <dl class="metadata">
+        <dt>Object ID</dt>
+        <dd class="hash">{{ file.id }}</dd>
+
+        <dt>Filename</dt>
+        <dd>{{ file.original_filename }}</dd>
+
+        <dt>Stored name</dt>
+        <dd class="hash">{{ file.stored_filename }}</dd>
+
+        <dt>Size</dt>
+        <dd>{{ file.size }} bytes ({{ "%.2f"|format(file.size / 1048576) }} MiB)</dd>
+
+        <dt>Content type</dt>
+        <dd>{{ file.content_type or "unknown" }}</dd>
+
+        <dt>Stored format</dt>
+        <dd>{% if file.is_archived %}Password-protected ZIP (AES-256){% else %}Original file{% endif %}</dd>
+
+        {% if file.is_archived %}
+        <dt>Archive password</dt>
+        <dd class="hash">{{ file.archive_password }}</dd>
+        {% endif %}
+
+        <dt>Uploaded</dt>
+        <dd>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</dd>
+
+        <dt>MD5</dt>
+        <dd class="hash">{{ file.md5 }}</dd>
+
+        <dt>SHA-1</dt>
+        <dd class="hash">{{ file.sha1 }}</dd>
+
+        <dt>SHA-256</dt>
+        <dd class="hash">{{ file.sha256 }}</dd>
+
+        <dt>Private URL</dt>
+        <dd class="link-copy-row">
+            <a id="admin-download-url" class="hash link-copy-value" href="{{ download_url }}">{{ download_url }}</a>
+            <button class="copy-button" type="button" data-copy-target="admin-download-url">COPY</button>
+        </dd>
+    </dl>
+
+    <div class="action-row">
+        {% if file_present %}
+        <a class="button-secondary" href="/admin/files/{{ file.id }}/download">DOWNLOAD</a>
+        {% endif %}
+
+        <form
+            class="inline-form"
+            action="/admin/files/{{ file.id }}/delete"
+            method="post"
+            onsubmit="return confirm('Permanently delete this DropZone file?');"
+        >
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="button-danger" type="submit">DELETE</button>
+        </form>
+    </div>
+</section>
+{% endblock %}

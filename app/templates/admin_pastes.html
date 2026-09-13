@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}Pastes // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">TEXT INVENTORY</p>
+    <h1>Pastes</h1>
+</section>
+
+<section class="panel">
+    <div class="panel-heading-row">
+        <div class="panel-title">PASTE INVENTORY</div>
+        <a class="small-action" href="/paste">NEW PASTE</a>
+    </div>
+
+    <form class="search-form" action="/admin/pastes" method="get">
+        <input class="text-input" type="search" name="q" value="{{ query }}" placeholder="Search title, content, type, creator, or token">
+        <button type="submit">SEARCH</button>
+    </form>
+
+    {% if request.query_params.get("deleted") %}
+        <div class="success-banner">Deleted {{ request.query_params.get("deleted") }}.</div>
+    {% endif %}
+
+    <div class="result-count">{{ pastes|length }} result{% if pastes|length != 1 %}s{% endif %}</div>
+
+    {% if pastes %}
+    <div class="table-wrap">
+        <table class="file-table">
+            <thead>
+                <tr>
+                    <th>TITLE</th>
+                    <th>TYPE</th>
+                    <th>SIZE</th>
+                    <th>CREATOR</th>
+                    <th>CREATED</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for paste in pastes %}
+                <tr>
+                    <td><a href="/admin/pastes/{{ paste.id }}">{{ paste.title }}</a></td>
+                    <td><span class="event-type">{{ paste.syntax|upper }}</span></td>
+                    <td>{{ paste.size }} B</td>
+                    <td>{{ paste.created_by or "anonymous" }}</td>
+                    <td>{{ paste.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                    <td><a class="small-action" href="/admin/pastes/{{ paste.id }}">DETAILS</a></td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty-state">No matching pastes.</div>
+    {% endif %}
+</section>
+{% endblock %}

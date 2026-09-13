@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">MARE ADMINISTRATION</p>
+    <h1>Dashboard</h1>
+</section>
+
+<section class="stat-grid stat-grid-four">
+    {% if 'files' in current_permissions %}<div class="stat-card"><span class="stat-label">STORED FILES</span><strong>{{ file_count }}</strong></div>{% endif %}
+    {% if 'pastes' in current_permissions %}<div class="stat-card"><span class="stat-label">PASTES</span><strong>{{ paste_count }}</strong></div>{% endif %}
+    {% if 'files' in current_permissions %}<div class="stat-card"><span class="stat-label">STORAGE</span><strong>{{ "%.2f"|format(total_bytes / 1073741824) }} GiB</strong></div>{% endif %}
+    {% if 'audit' in current_permissions %}<div class="stat-card"><span class="stat-label">AUDIT EVENTS</span><strong>{{ audit_count }}</strong></div>{% endif %}
+</section>
+
+{% if 'files' in current_permissions %}
+<section class="panel">
+    <div class="panel-heading-row">
+        <div class="panel-title">RECENT FILES</div>
+        <a class="small-action" href="/admin/files">VIEW ALL</a>
+    </div>
+
+    {% if recent_files %}
+    <div class="table-wrap">
+        <table class="file-table">
+            <thead><tr><th>FILENAME</th><th>SIZE</th><th>SHA256</th><th>UPLOADED</th></tr></thead>
+            <tbody>
+            {% for file in recent_files %}
+                <tr>
+                    <td><a href="/admin/files/{{ file.id }}">{{ file.original_filename }}</a></td>
+                    <td>{{ "%.2f"|format(file.size / 1048576) }} MiB</td>
+                    <td class="hash">{{ file.sha256[:18] }}…</td>
+                    <td>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty-state">No files have been uploaded.</div>
+    {% endif %}
+</section>
+{% endif %}
+
+{% if 'pastes' in current_permissions %}
+<section class="panel panel-spaced">
+    <div class="panel-heading-row">
+        <div class="panel-title">RECENT PASTES</div>
+        <a class="small-action" href="/admin/pastes">VIEW ALL</a>
+    </div>
+
+    {% if recent_pastes %}
+    <div class="table-wrap">
+        <table class="file-table">
+            <thead><tr><th>TITLE</th><th>TYPE</th><th>SIZE</th><th>CREATOR</th><th>CREATED</th></tr></thead>
+            <tbody>
+            {% for paste in recent_pastes %}
+                <tr>
+                    <td><a href="/admin/pastes/{{ paste.id }}">{{ paste.title }}</a></td>
+                    <td>{{ paste.syntax|upper }}</td>
+                    <td>{{ paste.size }} B</td>
+                    <td>{{ paste.created_by or "anonymous" }}</td>
+                    <td>{{ paste.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty-state">No pastes have been created.</div>
+    {% endif %}
+</section>
+{% endif %}
+{% endblock %}

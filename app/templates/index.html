@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Upload // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero">
+    <p class="eyebrow">SECURE SAMPLE TRANSFER</p>
+    <h1>DropZone</h1>
+    <p class="lead">
+        Transfer files securely through DropZone.
+        Uploaded objects are stored as opaque sample files and hashed on ingestion.
+    </p>
+</section>
+
+<section class="panel">
+    <div class="panel-title">UPLOAD SAMPLE</div>
+
+    <form action="/upload" method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="dropbox">
+            <span class="dropbox-title">Select a sample</span>
+            <span class="dropbox-note">Maximum configured size: 10 GiB</span>
+            <input type="file" name="sample" required>
+        </label>
+
+        <button type="submit">UPLOAD TO DROPZONE</button>
+        <a class="button-secondary button-inline" href="/paste">CREATE TEXT PASTE</a>
+    </form>
+</section>
+
+<section class="warning">
+    <strong>CAUTION</strong>
+    <span>This service may contain live malicious software. Handle all downloads as hostile content.</span>
+</section>
+{% endblock %}

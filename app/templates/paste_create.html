@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block title %}New Paste // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">TEXT TRANSFER</p>
+    <h1>New Paste</h1>
+    <p class="lead">Create a text object and receive private rendered and raw URLs for retrieval inside the analysis environment.</p>
+</section>
+
+<section class="panel">
+    <div class="panel-title">CREATE PASTE</div>
+    <form action="/paste" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+        <label class="field-label" for="title">TITLE</label>
+        <input class="text-input" id="title" name="title" maxlength="255" placeholder="Optional title">
+
+        <label class="field-label" for="syntax">CONTENT TYPE</label>
+        <select class="text-input" id="syntax" name="syntax">
+            {% for item in syntaxes %}
+            <option value="{{ item }}">{{ item }}</option>
+            {% endfor %}
+        </select>
+
+        <label class="field-label" for="content">CONTENT</label>
+        <textarea class="text-input paste-editor" id="content" name="content" required spellcheck="false" placeholder="Paste text here..."></textarea>
+
+        <div class="form-note">Maximum paste size: {{ max_paste_bytes }} bytes.</div>
+        <button type="submit">CREATE PASTE</button>
+    </form>
+</section>
+{% endblock %}

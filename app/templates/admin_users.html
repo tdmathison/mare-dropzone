@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+
+{% block title %}Users // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">CONFIGURATION</p>
+    <h1>Users</h1>
+    <p class="lead">Create accounts, assign roles, and manage local DropZone access.</p>
+</section>
+
+{% if temporary_password %}
+<section class="token-reveal temporary-password-reveal">
+    <div class="panel-title">TEMPORARY PASSWORD — COPY IT NOW</div>
+    <p>Account <strong>{{ temporary_username }}</strong> was {{ action }}. Send this password securely to the user. It will not be displayed again and must be changed at the next login.</p>
+    <code class="token-secret">{{ temporary_password }}</code>
+</section>
+{% endif %}
+
+<section class="panel">
+    <div class="panel-heading"><div class="panel-title">CREATE USER</div></div>
+    <form class="user-create-form" action="/admin/users" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div>
+            <label class="field-label" for="username">USERNAME</label>
+            <input class="text-input" id="username" name="username" maxlength="128" autocomplete="off" required>
+        </div>
+        <div>
+            <label class="field-label" for="role_id">ROLE</label>
+            <select class="text-input" id="role_id" name="role_id" required>
+                {% for role in roles %}
+                    {% if role.permission_set.issubset(actor_permissions) %}<option value="{{ role.id }}" {% if role.name == 'User' %}selected{% endif %}>{{ role.name }}</option>{% endif %}
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit">CREATE USER</button>
+    </form>
+    <div class="form-note">A random 12-character temporary password will be generated and shown once.</div>
+</section>
+
+<section class="panel panel-spaced">
+    <div class="panel-title">USER ACCOUNTS</div>
+    <div class="table-wrap">
+        <table class="data-table users-table">
+            <thead><tr><th>USERNAME</th><th>STATUS</th><th>ROLE</th><th>CREATED</th><th>LAST LOGIN</th><th>PASSWORD</th><th>ACTIONS</th></tr></thead>
+            <tbody>
+            {% for user in users %}
+                {% set user_role = roles_by_id.get(user.role_id) %}
+                <tr>
+                    <td><strong>{{ user.username }}</strong>{% if user.id == current_user.id %} <span class="self-badge">YOU</span>{% endif %}</td>
+                    <td>{% if user.is_active %}<span class="status-active">ENABLED</span>{% else %}<span class="status-revoked">DISABLED</span>{% endif %}</td>
+                    <td>
+                        {% if user.id == current_user.id %}
+                            <span class="role-name">{{ user_role.name if user_role else "Unassigned" }}</span>
+                        {% else %}
+                        <form class="role-select-form" action="/admin/users/{{ user.id }}/role" method="post">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <select name="role_id" class="compact-select">
+                                {% for role in roles %}
+                                    {% if role.permission_set.issubset(actor_permissions) %}<option value="{{ role.id }}" {% if user.role_id == role.id %}selected{% endif %}>{{ role.name }}</option>{% endif %}
+                                {% endfor %}
+                            </select>
+                            <button class="tiny-action" type="submit">SET</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                    <td>{{ user.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                    <td>{{ user.last_login_at.strftime("%Y-%m-%d %H:%M") if user.last_login_at else "never" }}</td>
+                    <td>{% if user.must_change_password %}<span class="status-warning">CHANGE REQUIRED</span>{% else %}<span class="muted">set</span>{% endif %}</td>
+                    <td>
+                        <div class="user-actions">
+                            <form action="/admin/users/{{ user.id }}/reset-password" method="post" onsubmit="return confirm('Reset password for {{ user.username }}?');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <button class="tiny-action" type="submit">RESET PASSWORD</button>
+                            </form>
+                            <form action="/admin/users/{{ user.id }}/toggle" method="post">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <button class="tiny-action" type="submit" {% if user.id == current_user.id and user.is_active %}disabled title="You cannot disable your own account"{% endif %}>{{ "DISABLE" if user.is_active else "ENABLE" }}</button>
+                            </form>
+                            <form action="/admin/users/{{ user.id }}/delete" method="post" onsubmit="return confirm('Permanently delete user {{ user.username }}?');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <button class="tiny-danger" type="submit" {% if user.id == current_user.id %}disabled title="You cannot delete your own account"{% endif %}>DELETE</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

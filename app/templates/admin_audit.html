@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}Audit // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">SECURITY EVENT LOG</p>
+    <h1>Audit</h1>
+</section>
+
+<section class="panel">
+    {% if events %}
+    <div class="table-wrap">
+        <table class="file-table">
+            <thead>
+                <tr>
+                    <th>TIME</th>
+                    <th>EVENT</th>
+                    <th>ACTOR</th>
+                    <th>SOURCE IP</th>
+                    <th>DETAIL</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for event in events %}
+                <tr>
+                    <td>{{ event.created_at.strftime("%Y-%m-%d %H:%M:%S") }}</td>
+                    <td><span class="event-type">{{ event.event_type }}</span></td>
+                    <td>{{ event.username or "anonymous" }}</td>
+                    <td class="hash">{{ event.source_ip or "—" }}</td>
+                    <td>{{ event.detail or "—" }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty-state">No audit events have been recorded.</div>
+    {% endif %}
+</section>
+{% endblock %}

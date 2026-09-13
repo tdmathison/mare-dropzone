@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block title %}Upload Complete // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">INGEST COMPLETE</p>
+    <h1>Sample received.</h1>
+</section>
+
+<section class="panel">
+    <div class="panel-title">SAMPLE METADATA</div>
+
+    <dl class="metadata">
+        <dt>Filename</dt>
+        <dd>{{ file.original_filename }}</dd>
+
+        <dt>Size</dt>
+        <dd>{{ file.size }} bytes</dd>
+
+        <dt>MD5</dt>
+        <dd class="hash">{{ file.md5 }}</dd>
+
+        <dt>SHA-1</dt>
+        <dd class="hash">{{ file.sha1 }}</dd>
+
+        <dt>SHA-256</dt>
+        <dd class="hash">{{ file.sha256 }}</dd>
+
+        <dt>Stored format</dt>
+        <dd>{% if file.is_archived %}Password-protected ZIP (AES-256){% else %}Original file{% endif %}</dd>
+
+        {% if file.is_archived %}
+        <dt>Archive password</dt>
+        <dd class="hash">{{ file.archive_password }}</dd>
+        {% endif %}
+
+        <dt>Download URL</dt>
+        <dd class="link-copy-row">
+            <a id="download-url" class="hash link-copy-value" href="{{ download_url }}">{{ download_url }}</a>
+            <button class="copy-button" type="button" data-copy-target="download-url">COPY</button>
+        </dd>
+    </dl>
+
+    <a class="button-secondary" href="/">UPLOAD ANOTHER</a>
+</section>
+{% endblock %}

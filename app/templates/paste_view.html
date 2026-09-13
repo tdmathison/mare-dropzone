@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}{{ paste.title }} // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">PASTE // {{ paste.syntax|upper }}</p>
+    <h1 class="filename-heading">{{ paste.title }}</h1>
+</section>
+
+<section class="panel">
+    <div class="panel-title">PASTE LINKS</div>
+    <dl class="metadata paste-link-metadata">
+        <dt>Normal URL</dt>
+        <dd class="link-copy-row">
+            <a id="paste-public-url" class="hash link-copy-value" href="{{ public_url }}">{{ public_url }}</a>
+            <button class="copy-button" type="button" data-copy-target="paste-public-url">COPY</button>
+        </dd>
+        <dt>Raw URL</dt>
+        <dd class="link-copy-row">
+            <a id="paste-raw-url" class="hash link-copy-value" href="{{ raw_url }}">{{ raw_url }}</a>
+            <button class="copy-button" type="button" data-copy-target="paste-raw-url">COPY</button>
+        </dd>
+    </dl>
+
+    <div class="paste-toolbar paste-toolbar-spaced">
+        <div class="paste-meta">
+            {{ paste.size }} bytes // {{ paste.created_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}
+            {% if paste.created_by %} // {{ paste.created_by }}{% endif %}
+        </div>
+        <a class="small-action" href="{{ raw_url }}">VIEW RAW</a>
+    </div>
+    <pre class="paste-content"><code>{{ paste.content }}</code></pre>
+</section>
+{% endblock %}

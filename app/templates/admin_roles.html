@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+
+{% block title %}Roles // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">ACCESS CONTROL</p>
+    <h1>Roles</h1>
+    <p class="lead">Define which authenticated DropZone features each role may access.</p>
+</section>
+
+<section class="panel">
+    <div class="panel-title">CREATE ROLE</div>
+    <form action="/admin/roles" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="field-label" for="role-name">ROLE NAME</label>
+        <input class="text-input role-name-input" id="role-name" name="name" maxlength="128" required>
+        <div class="permission-grid">
+            {% for key, label in features.items() %}
+                {% if key in actor_permissions %}
+                <label class="permission-option"><input type="checkbox" name="permissions" value="{{ key }}"> <span>{{ label }}</span></label>
+                {% endif %}
+            {% endfor %}
+        </div>
+        <button type="submit">CREATE ROLE</button>
+    </form>
+</section>
+
+<section class="roles-grid panel-spaced">
+{% for role in roles %}
+    <section class="panel role-card">
+        <form action="/admin/roles/{{ role.id }}/update" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="panel-heading-row">
+                <div>
+                    <div class="panel-title">{{ role.name }}</div>
+                    <div class="form-note">{{ role_counts.get(role.id, 0) }} assigned user{{ '' if role_counts.get(role.id, 0) == 1 else 's' }}</div>
+                </div>
+                {% if role.is_system %}<span class="self-badge">BUILT-IN</span>{% endif %}
+            </div>
+
+            <label class="field-label">ROLE NAME</label>
+            <input class="text-input" name="name" value="{{ role.name }}" {% if role.is_system %}readonly{% endif %}>
+
+            <div class="permission-grid">
+                {% for key, label in features.items() %}
+                    <label class="permission-option {% if role.name == 'Administrator' %}permission-locked{% endif %}">
+                        <input type="checkbox" name="permissions" value="{{ key }}" {% if key in role.permission_set %}checked{% endif %} {% if role.name == 'Administrator' or key not in actor_permissions %}disabled{% endif %}>
+                        <span>{{ label }}</span>
+                    </label>
+                {% endfor %}
+            </div>
+
+            {% if role.name == 'Administrator' %}
+                <div class="form-note">The Administrator role is protected and always has access to every feature.</div>
+            {% else %}
+                <button type="submit">SAVE ROLE</button>
+            {% endif %}
+        </form>
+
+        {% if not role.is_system %}
+        <form action="/admin/roles/{{ role.id }}/delete" method="post" onsubmit="return confirm('Delete role {{ role.name }}?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="tiny-danger role-delete" type="submit" {% if role_counts.get(role.id, 0) %}disabled title="Reassign users before deleting this role"{% endif %}>DELETE ROLE</button>
+        </form>
+        {% endif %}
+    </section>
+{% endfor %}
+</section>
+{% endblock %}

@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+
+{% block title %}API // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">PROGRAMMATIC ACCESS</p>
+    <h1>API</h1>
+    <p class="lead">Create scoped bearer tokens for lab systems and command-line tools.</p>
+</section>
+
+{% if new_token %}
+<section class="token-reveal">
+    <div class="panel-title">NEW TOKEN — COPY IT NOW</div>
+    <p>This secret is shown only once. DropZone stores only its SHA-256 hash.</p>
+    <code class="token-secret">{{ new_token }}</code>
+</section>
+{% endif %}
+
+<section class="split-grid api-grid">
+    <div class="panel">
+        <div class="panel-title">CREATE TOKEN</div>
+        <form action="/admin/api/tokens" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label class="field-label" for="label">LABEL</label>
+            <input class="text-input" id="label" name="label" maxlength="128" placeholder="automation-client" required>
+
+            <div class="field-label">SCOPES</div>
+            <div class="scope-grid">
+            {% for scope, description in api_scopes.items() %}
+                <label class="scope-option">
+                    <input type="checkbox" name="scopes" value="{{ scope }}">
+                    <span><strong>{{ scope }}</strong><small>{{ description }}</small></span>
+                </label>
+            {% endfor %}
+            </div>
+            <button type="submit">CREATE API TOKEN</button>
+        </form>
+    </div>
+
+    <div class="panel">
+        <div class="panel-title">CLI CONFIGURATION</div>
+        <p class="muted">The bundled client uses two environment variables:</p>
+        <pre class="command-block">export DROPZONE_URL=http://dropzone.example
+export DROPZONE_TOKEN=dz_...</pre>
+        <p class="muted">Examples:</p>
+        <pre class="command-block">python scripts/dz.py health
+python scripts/dz.py upload suspicious.exe
+python scripts/dz.py files --query suspicious
+python scripts/dz.py info &lt;sha256&gt;
+python scripts/dz.py download &lt;sha256&gt;
+python scripts/dz.py paste notes.txt --syntax text</pre>
+    </div>
+</section>
+
+<section class="panel panel-spaced">
+    <div class="panel-title">TOKENS</div>
+    {% if tokens %}
+    <div class="table-wrap">
+        <table class="file-table">
+            <thead><tr><th>LABEL</th><th>PREFIX</th><th>SCOPES</th><th>CREATED BY</th><th>CREATED</th><th>LAST USED</th><th>STATUS</th><th></th></tr></thead>
+            <tbody>
+            {% for token in tokens %}
+            <tr>
+                <td>{{ token.label }}</td>
+                <td class="hash">{{ token.token_prefix }}…</td>
+                <td class="scope-list">{{ token.scopes }}</td>
+                <td>{{ token.created_by }}</td>
+                <td>{{ token.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                <td>{{ token.last_used_at.strftime("%Y-%m-%d %H:%M") if token.last_used_at else "never" }}</td>
+                <td>{% if token.revoked_at %}<span class="status-revoked">REVOKED</span>{% else %}<span class="status-active">ACTIVE</span>{% endif %}</td>
+                <td>
+                {% if not token.revoked_at %}
+                    <form action="/admin/api/tokens/{{ token.id }}/revoke" method="post" onsubmit="return confirm('Revoke this API token?');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button class="tiny-danger" type="submit">REVOKE</button>
+                    </form>
+                {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty-state">No API tokens have been created.</div>
+    {% endif %}
+</section>
+{% endblock %}

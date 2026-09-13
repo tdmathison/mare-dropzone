@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block title %}Account Settings // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">ACCOUNT SECURITY</p>
+    <h1>Settings</h1>
+    <p class="lead">Manage the password for <strong>{{ current_user.username }}</strong>.</p>
+</section>
+
+{% if forced %}
+<section class="warning password-required">
+    <strong>PASSWORD CHANGE REQUIRED</strong>
+    <span>You signed in with a temporary password. Set a new password before continuing to DropZone.</span>
+</section>
+{% endif %}
+
+<section class="panel auth-panel">
+    <div class="panel-title">CHANGE PASSWORD</div>
+
+    {% if success %}<div class="success-box">Password updated successfully.</div>{% endif %}
+    {% if error %}<div class="form-error">{{ error }}</div>{% endif %}
+
+    <form action="/account/password" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+        <label class="field-label" for="current_password">CURRENT PASSWORD</label>
+        <input class="text-input" id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+
+        <label class="field-label" for="new_password">NEW PASSWORD</label>
+        <input class="text-input" id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="12" required>
+        <div class="form-note">Minimum 12 characters.</div>
+
+        <label class="field-label" for="confirm_password">CONFIRM NEW PASSWORD</label>
+        <input class="text-input" id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="12" required>
+
+        <button type="submit">CHANGE PASSWORD</button>
+    </form>
+</section>
+
+{% if is_administrator and not forced %}
+<section class="panel settings-panel">
+    <div class="panel-title">UPLOAD PROTECTION</div>
+
+    {% if site_settings_saved %}<div class="success-box">Upload protection settings updated.</div>{% endif %}
+
+    <p class="form-note settings-note">
+        When enabled, every uploaded file is wrapped in an AES-256 password-protected ZIP after DropZone hashes the original uploaded bytes. Pastes are not affected.
+    </p>
+
+    <form action="/account/upload-protection" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+        <label class="toggle-row" for="protect_uploads">
+            <input id="protect_uploads" name="protect_uploads" type="checkbox" {% if application_settings.protect_uploads %}checked{% endif %}>
+            <span>Protect uploaded files with a password-protected ZIP archive</span>
+        </label>
+
+        <label class="field-label" for="archive_password">ARCHIVE PASSWORD</label>
+        <input class="text-input" id="archive_password" name="archive_password" type="text" maxlength="255" value="{{ application_settings.archive_password }}" required>
+        <div class="form-note">Default: <code>infected</code>. Changing this affects new uploads only.</div>
+
+        <button type="submit">SAVE UPLOAD SETTINGS</button>
+    </form>
+</section>
+{% endif %}
+{% endblock %}

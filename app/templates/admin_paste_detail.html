@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}{{ paste.title }} // {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">PASTE DETAIL</p>
+    <h1 class="filename-heading">{{ paste.title }}</h1>
+</section>
+
+<section class="panel">
+    <div class="panel-title">METADATA</div>
+    <dl class="metadata">
+        <dt>Object ID</dt><dd class="hash">{{ paste.id }}</dd>
+        <dt>Title</dt><dd>{{ paste.title }}</dd>
+        <dt>Type</dt><dd>{{ paste.syntax }}</dd>
+        <dt>Size</dt><dd>{{ paste.size }} bytes</dd>
+        <dt>Created by</dt><dd>{{ paste.created_by or "anonymous" }}</dd>
+        <dt>Created</dt><dd>{{ paste.created_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</dd>
+        <dt>Public URL</dt>
+        <dd class="link-copy-row">
+            <a id="admin-paste-public-url" class="hash link-copy-value" href="{{ public_url }}">{{ public_url }}</a>
+            <button class="copy-button" type="button" data-copy-target="admin-paste-public-url">COPY</button>
+        </dd>
+        <dt>Raw URL</dt>
+        <dd class="link-copy-row">
+            <a id="admin-paste-raw-url" class="hash link-copy-value" href="{{ raw_url }}">{{ raw_url }}</a>
+            <button class="copy-button" type="button" data-copy-target="admin-paste-raw-url">COPY</button>
+        </dd>
+    </dl>
+
+    <div class="action-row">
+        <a class="button-secondary" href="{{ public_url }}">VIEW</a>
+        <a class="button-secondary" href="{{ raw_url }}">RAW</a>
+        <form class="inline-form" action="/admin/pastes/{{ paste.id }}/delete" method="post" onsubmit="return confirm('Permanently delete this DropZone paste?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="button-danger" type="submit">DELETE</button>
+        </form>
+    </div>
+</section>
+
+<section class="panel panel-spaced">
+    <div class="panel-title">CONTENT</div>
+    <pre class="paste-content"><code>{{ paste.content }}</code></pre>
+</section>
+{% endblock %}
