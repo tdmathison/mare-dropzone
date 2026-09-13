@@ -4,15 +4,15 @@ MARE DropZone is a lightweight, self-hosted file-transfer and paste service desi
 
 It is intentionally standalone. DropZone focuses on upload, storage, retrieval, access control, auditing, and API access without requiring an external analysis platform.
 
-## Screenshots
+## Preview
 <p align="center">
-  <img src="docs/images/dashboard.png"
-       alt="MARE DropZone Dashboard"
-       width="800">
+  <img src="docs/images/file_upload1.png"
+       alt="MARE DropZone File Upload"
+       width="850">
 </p>
 
 <p align="center">
-  <em>Dashboard and recent activity</em>
+  <strong><a href="docs/SCREENSHOTS.md">View additional screenshots →</a></strong>
 </p>
 
 ## Features
