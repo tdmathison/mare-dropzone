@@ -116,10 +116,8 @@ cd ~/src
 
 Clone the repository:
 ```bash
-git clone https://github.com/<OWNER>/mare-dropzone.git
+git clone https://github.com/tdmathison/mare-dropzone.git
 ```
-
-Replace <OWNER> with the actual GitHub account or organization.
 
 Then:
 ```bash
