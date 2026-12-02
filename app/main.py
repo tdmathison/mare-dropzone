@@ -142,6 +142,16 @@ def require_admin_user(request: Request, db: Session) -> User:
     return require_feature(db, session_user(request, db), "users")
 
 
+def active_navigation(request: Request) -> str:
+    # FastAPI supplies the matched route pattern without query parameters.
+    path = request.scope["route"].path
+    if path == "/upload":
+        return "/"
+    if path.startswith("/admin/"):
+        return "/".join(path.split("/", 3)[:3])
+    return "/" + path.split("/", 2)[1]
+
+
 def template_context(request: Request, db: Session, **kwargs):
     current_user = session_user(request, db)
     current_role = get_role(db, current_user)
@@ -150,6 +160,7 @@ def template_context(request: Request, db: Session, **kwargs):
         "current_user": current_user,
         "current_role": current_role,
         "current_permissions": get_permissions(db, current_user),
+        "active_navigation": active_navigation(request),
         "csrf_token": get_csrf_token(request),
         **kwargs,
     }

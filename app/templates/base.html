@@ -1,3 +1,6 @@
+{%- macro nav_link(href, label, css_class=none) -%}
+<a href="{{ href }}"{% if css_class %} class="{{ css_class }}"{% endif %}{% if active_navigation == href %} aria-current="page"{% endif %}>{{ label }}</a>
+{%- endmacro -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -18,7 +21,7 @@
         </a>
 
         <div class="top-actions">
-            {% if not current_user or 'pastes' in current_permissions %}<a class="nav-login" href="/paste">NEW PASTE</a>{% endif %}
+            {% if not current_user or 'pastes' in current_permissions %}{{ nav_link('/paste', 'NEW PASTE', 'nav-login') }}{% endif %}
             {% if current_user %}
                 <a class="identity identity-link" href="/account">{{ current_user.username }}</a>
                 {% if current_role %}<span class="role-badge">{{ current_role.name }}</span>{% endif %}
@@ -27,7 +30,7 @@
                     <button class="link-button" type="submit">LOGOUT</button>
                 </form>
             {% else %}
-                <a class="nav-login" href="/login">MARE LOGIN</a>
+                {{ nav_link('/login', 'MARE LOGIN', 'nav-login') }}
             {% endif %}
             <div class="status"><span class="status-dot"></span> ONLINE</div>
         </div>
@@ -35,15 +38,15 @@
 
     {% if current_user %}
     <nav class="admin-nav">
-        {% if 'dashboard' in current_permissions %}<a href="/admin">DASHBOARD</a>{% endif %}
-        {% if 'files' in current_permissions %}<a href="/admin/files">FILES</a>{% endif %}
-        {% if 'pastes' in current_permissions %}<a href="/admin/pastes">PASTES</a>{% endif %}
-        {% if 'audit' in current_permissions %}<a href="/admin/audit">AUDIT</a>{% endif %}
-        {% if 'upload' in current_permissions %}<a href="/">UPLOAD</a>{% endif %}
-        {% if 'api' in current_permissions %}<a href="/admin/api">API</a>{% endif %}
-        {% if 'users' in current_permissions %}<a href="/admin/users">USERS</a>{% endif %}
-        {% if 'roles' in current_permissions %}<a href="/admin/roles">ROLES</a>{% endif %}
-        <a href="/account">SETTINGS</a>
+        {% if 'dashboard' in current_permissions %}{{ nav_link('/admin', 'DASHBOARD') }}{% endif %}
+        {% if 'files' in current_permissions %}{{ nav_link('/admin/files', 'FILES') }}{% endif %}
+        {% if 'pastes' in current_permissions %}{{ nav_link('/admin/pastes', 'PASTES') }}{% endif %}
+        {% if 'audit' in current_permissions %}{{ nav_link('/admin/audit', 'AUDIT') }}{% endif %}
+        {% if 'upload' in current_permissions %}{{ nav_link('/', 'UPLOAD') }}{% endif %}
+        {% if 'api' in current_permissions %}{{ nav_link('/admin/api', 'API') }}{% endif %}
+        {% if 'users' in current_permissions %}{{ nav_link('/admin/users', 'USERS') }}{% endif %}
+        {% if 'roles' in current_permissions %}{{ nav_link('/admin/roles', 'ROLES') }}{% endif %}
+        {{ nav_link('/account', 'SETTINGS') }}
     </nav>
     {% endif %}
 
