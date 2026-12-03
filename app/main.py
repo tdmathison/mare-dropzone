@@ -58,7 +58,21 @@ from .virustotal import ERRORS as ACQUISITION_ERRORS, AcquisitionError, normaliz
 
 
 BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+ASSET_VERSIONS = {
+    path: hashlib.sha256((STATIC_DIR / path.lstrip("/")).read_bytes()).hexdigest()[:16]
+    for path in ("/css/mare.css", "/js/dropzone.js")
+}
+
+
+def static_asset_url(request: Request, path: str) -> str:
+    # Keep the ASGI root path while letting the browser use the page's origin.
+    url = request.url_for("static", path=path).include_query_params(v=ASSET_VERSIONS[path])
+    return f"{url.path}?{url.query}"
+
+
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
+templates.env.globals["static_asset_url"] = static_asset_url
 
 PASTE_SYNTAXES = (
     "text",
@@ -114,7 +128,7 @@ app.add_middleware(
     https_only=settings.session_https_only,
 )
 
-app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 def get_db():

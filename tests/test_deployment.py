@@ -118,6 +118,7 @@ class Deployment:
             "import os\nassert os.environ['DROPZONE_ENV_FILE'] == '/dev/null'\n"
         )
         (self.checkout / "app/cli.py").touch()
+        shutil.copytree(REPO_ROOT / "app/static", self.checkout / "app/static")
         (self.checkout / "scripts").mkdir()
 
         self.commands = path / "bin"
@@ -156,6 +157,9 @@ class Deployment:
         self.app.mkdir(parents=True)
         (self.app / "app").mkdir()
         (self.app / "app/main.py").write_text("# previous release\n")
+        outdated_css = self.app / "app/static/css/mare.css"
+        outdated_css.parent.mkdir(parents=True)
+        outdated_css.write_text("/* previous release stylesheet */")
         text = (self.checkout / "deploy/dropzone.service").read_text()
         self.unit.write_text(text.replace("bin/python -m uvicorn", "bin/uvicorn").replace("--port 8000", "--port 8123"))
         self.nginx.write_text("# custom MWS routing and CIDR rules\nlocation /mws/ {}\nallow 192.0.2.0/24;\n")
@@ -179,6 +183,8 @@ def assert_preflight_before_start(deployment, start):
     assert trace.index(" check\n") < trace.index("service user import") < trace.index(start)
     assert f"ExecStart={launcher} -m uvicorn app.main:app " in deployment.unit.read_text()
     assert "systemctl daemon-reload" in trace
+    for path in ("css/mare.css", "js/dropzone.js"):
+        assert (deployment.app / "app/static" / path).read_bytes() == (REPO_ROOT / "app/static" / path).read_bytes()
 
 
 def test_fresh_install_creates_and_validates_final_venv(tmp_path):

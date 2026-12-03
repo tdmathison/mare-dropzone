@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import tempfile
@@ -430,3 +431,20 @@ def test_administrator_upload_protection_settings():
                 "csrf_token": csrf,
             },
         )
+
+
+def test_shared_assets_use_stable_content_versions_and_same_origin():
+    with TestClient(app, root_path="/dropzone") as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        for path, mime in (("/css/mare.css", "text/css"), ("/js/dropzone.js", "javascript")):
+            url = re.search(rf'["\'](/dropzone/static{re.escape(path)}\?v=[0-9a-f]{{16}})["\']', page.text)
+            assert url is not None
+            asset = client.get(url[1])
+            assert asset.status_code == 200
+            assert mime in asset.headers["content-type"]
+            assert url[1].endswith(hashlib.sha256(asset.content).hexdigest()[:16])
+            assert url[1] in client.get("/").text
+            assert client.get(url[1], headers={"If-None-Match": asset.headers["etag"]}).status_code == 304
+            if mime == "text/css":
+                assert ".route-tabs a[aria-current=" in asset.text

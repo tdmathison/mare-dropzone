@@ -7,8 +7,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}{{ app_name }}{% endblock %}</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='/css/mare.css') }}">
-    <script defer src="{{ url_for('static', path='/js/dropzone.js') }}"></script>
+    <link rel="stylesheet" href="{{ static_asset_url(request, '/css/mare.css') }}">
+    <script defer src="{{ static_asset_url(request, '/js/dropzone.js') }}"></script>
 </head>
 <body>
     <header class="topbar">
