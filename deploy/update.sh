@@ -6,14 +6,16 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+source "$REPO_ROOT/deploy/runtime.sh"
 
-systemctl stop dropzone
-rm -rf /opt/dropzone/app /opt/dropzone/scripts
-cp -a "$REPO_ROOT/app" /opt/dropzone/app
-cp -a "$REPO_ROOT/scripts" /opt/dropzone/scripts
-install -o root -g root -m 0644 "$REPO_ROOT/requirements.txt" /opt/dropzone/requirements.txt
-/opt/dropzone/.venv/bin/pip install -r /opt/dropzone/requirements.txt
-chown -R root:root /opt/dropzone
-systemctl start dropzone
-systemctl --no-pager --full status dropzone
+check_deployment_paths
+id "$SERVICE_USER" >/dev/null 2>&1 || fail "The $SERVICE_USER service account is missing. Run the installer first."
+[[ -r "$ENV_FILE" ]] || fail "The production environment file is missing. Run the installer first."
+stage_release
+stop_existing_service
+prepare_runtime
+configure_service
+publish_release
+systemctl start "$SERVICE" || fail "Could not start $SERVICE. See journalctl -u $SERVICE."
+systemctl --no-pager --full status "$SERVICE"

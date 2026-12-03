@@ -259,7 +259,10 @@ sudo ./deploy/install.sh \
   --key /etc/dropzone/tls/dropzone.key
 ```
 
-The installer performs the main production setup automatically.
+The installer performs the main production setup automatically. Run it from
+a checkout outside `/opt/dropzone`. It creates the virtual environment directly
+at `/opt/dropzone/.venv`, checks dependencies, and tests the interpreter and
+application imports as the `dropzone` service account before starting DropZone.
 
 It installs:
 ```bash
@@ -773,12 +776,12 @@ Review the changes/release notes and run:
 sudo ./deploy/update.sh
 ```
 
-The update helper is designed to replace application code without overwriting:
-```bash
-/etc/dropzone/dropzone.env
-/var/lib/dropzone/dropzone.db
-/srv/dropzone/files/
-```
+The updater preserves the environment file, database and feature settings,
+stored files and VirusTotal credentials, TLS files, and Nginx configuration.
+It rebuilds an invalid or relocated virtual environment in place and reloads
+systemd to use `/opt/dropzone/.venv/bin/python -m uvicorn` with the existing
+arguments. See [Recover from a systemd EXEC error](DEPLOYMENT.md#recover-from-a-systemd-exec-error)
+for the remediation and verification commands.
 
 Then verify:
 ```bash

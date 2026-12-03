@@ -10,7 +10,7 @@ Group=dropzone
 WorkingDirectory=/opt/dropzone
 EnvironmentFile=/etc/dropzone/dropzone.env
 Environment=TMPDIR=/srv/dropzone/tmp
-ExecStart=/opt/dropzone/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+ExecStart=/opt/dropzone/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

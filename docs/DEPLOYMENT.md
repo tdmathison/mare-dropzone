@@ -50,14 +50,19 @@ The installer:
 
 1. Creates a non-login `dropzone` service account.
 2. Copies application code to `/opt/dropzone`.
-3. Creates `/opt/dropzone/.venv` and installs Python dependencies.
+3. Creates the virtual environment at its final path, `/opt/dropzone/.venv`,
+   and installs dependencies using that Python interpreter.
 4. Generates `/etc/dropzone/dropzone.env` on first install.
 5. Creates persistent database/sample/temp directories.
-6. Installs the hardened systemd unit.
-7. Installs the NGINX TLS reverse-proxy configuration.
+6. Runs `python -m pip check` and verifies that the `dropzone` service account
+   can run the interpreter and import Uvicorn and the application.
+7. Configures the hardened systemd unit and creates an Nginx TLS site on a
+   fresh installation.
 8. Enables and starts DropZone and NGINX.
 
-Existing `/etc/dropzone/dropzone.env` is preserved on subsequent installer runs.
+Subsequent installer runs keep the existing environment file and DropZone
+Nginx site, including any MWS routes or CIDR rules. Run deployment scripts from
+a separate checkout outside `/opt/dropzone`.
 
 ## Create the first user
 
@@ -199,7 +204,53 @@ After checking out a tested new release on the server:
 sudo ./deploy/update.sh
 ```
 
-The update script does not modify `/etc/dropzone/dropzone.env`, the SQLite database or stored files.
+The updater preserves `/etc/dropzone/dropzone.env`, the SQLite database and
+feature settings, stored files and credentials, the TLS files, and Nginx
+configuration. It validates the runtime before starting the service. It
+rebuilds missing, broken, or relocated virtual environments directly at
+`/opt/dropzone/.venv`. If a replacement fails validation, the updater restores
+the previous environment and reports the failed check.
+
+### Recover from a systemd EXEC error
+
+`Failed at step EXEC spawning /opt/dropzone/.venv/bin/uvicorn` means systemd
+could not execute the wrapper. The wrapper may be missing, or the interpreter
+named on its first line may no longer exist after the virtual environment was
+moved. A virtual environment should be rebuilt at its destination rather than
+copied from another directory.
+
+From a checkout containing the fix, outside `/opt/dropzone`, run:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-full python3-venv
+sudo ./deploy/update.sh
+sudo systemctl show --property=ExecStart --value dropzone.service
+sudo systemctl --no-pager --full status dropzone.service
+curl -fsS https://dropzone.example.com/api/v1/health
+```
+
+The updater migrates the former launcher in the installed unit in place, keeping
+its arguments and hardening settings. The effective command should begin with
+`/opt/dropzone/.venv/bin/python -m uvicorn`. If a local systemd drop-in still
+sets `ExecStart`, identify it with `sudo systemctl cat dropzone.service`, change
+its launcher to the same Python module form while retaining its arguments, and
+rerun the updater. For a new host that lacks the environment file or the service
+account, run the [installer with TLS and hostname arguments](#automated-install).
+
+To reproduce the preflight on the installed runtime and inspect startup errors:
+
+```bash
+cd /opt/dropzone
+sudo -u dropzone /opt/dropzone/.venv/bin/python -m pip check
+sudo -u dropzone env DROPZONE_ENV_FILE=/dev/null \
+  /opt/dropzone/.venv/bin/python -B -c 'import uvicorn, pyzipper, app.main, app.cli'
+sudo journalctl -u dropzone.service -b -n 80 --no-pager
+```
+
+An unsuccessful preflight exits before starting DropZone. After resolving the
+reported package-index, permissions, or import error, rerun the same deployment
+command.
 
 For future releases that introduce schema changes, follow that release's migration instructions before running the update helper.
 
