@@ -25,6 +25,20 @@ It is intentionally standalone. DropZone focuses on upload, storage, retrieval, 
 - Authenticated file inventory, detail, download, and delete workflows
 - Copy-to-clipboard buttons for generated download links
 
+### Upload modes
+
+**Upload File** is the default and sends a local file to DropZone. When an
+administrator enables acquisition under **Settings → Features** and grants access, **Download from
+VirusTotal** accepts a hexadecimal MD5, SHA-1 or SHA-256. DropZone downloads
+and verifies the original bytes, applies the current upload protection policy,
+and shows its normal upload result and download link. The status page updates
+while the job is queued or running. Administrators can separately permit
+anonymous browser acquisition and set its rolling quota limits.
+
+See the [administrator setup](docs/DEPLOYMENT.md#virustotal-acquisition)
+and the [acquisition API](docs/API.md#acquire-a-file-from-virustotal) for
+configuration, permissions, and programmatic status polling.
+
 ### Pastes
 - Pastebin-style text sharing
 - Rendered and raw URLs

@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +13,14 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 10 * 1024 * 1024 * 1024
     upload_chunk_bytes: int = 1024 * 1024
     max_paste_bytes: int = 1024 * 1024
+    virustotal_enabled: bool = False
+    virustotal_api_key: SecretStr = SecretStr("")
+    virustotal_max_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
+    virustotal_connect_timeout: float = Field(default=5, gt=0, le=60)
+    virustotal_timeout: float = Field(default=120, gt=0, le=900)
+    virustotal_concurrency: int = Field(default=1, ge=1, le=8)
+    virustotal_queue_limit: int = Field(default=16, ge=1, le=128)
+    virustotal_disk_reserve_bytes: int = Field(default=256 * 1024 * 1024, ge=0)
 
     session_secret: str = "CHANGE-ME-WITH-A-RANDOM-SECRET"
     session_https_only: bool = False

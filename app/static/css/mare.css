@@ -488,10 +488,31 @@ footer {
     background: var(--panel-2);
 }
 .admin-nav a:focus-visible,
-.top-actions a:focus-visible {
+.top-actions a:focus-visible,
+.route-tabs a:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
+.route-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 16px;
+}
+.route-tabs a {
+    padding: 8px 12px;
+    color: var(--muted);
+    text-decoration: none;
+    border-bottom: 2px solid transparent;
+}
+.route-tabs a:hover { color: var(--accent); }
+.route-tabs a[aria-current="page"] {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    background: var(--panel);
+}
+.route-tabs a[aria-current="page"]:hover { background: var(--panel-2); }
 .login-panel { max-width: 560px; }
 .field-label {
     display: block;
@@ -835,4 +856,16 @@ footer {
     width: 18px;
     height: 18px;
     accent-color: var(--accent);
+}
+
+.feature-settings:not(:has(.feature-toggle:checked)) .feature-options {
+    display: none;
+}
+
+.feature-options {
+    margin-bottom: 16px;
+}
+
+.credential-configured {
+    color: var(--ok);
 }

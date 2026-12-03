@@ -870,3 +870,10 @@ DropZone web Administrator
 ```
 
 That separation is intentional and should be preserved.
+
+## Optional VirusTotal integration
+
+VirusTotal acquisition starts disabled. Configure it under **Settings → Features**.
+For credential precedence, outbound network
+requirements, licensing, and the upgrade procedure, see
+[the deployment guide](DEPLOYMENT.md#virustotal-acquisition).

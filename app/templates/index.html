@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "components/tabs.html" import bar, item %}
 
 {% block title %}Upload // {{ app_name }}{% endblock %}
 
@@ -12,6 +13,46 @@
     </p>
 </section>
 
+{% if show_vt %}
+{% call bar('Upload modes') %}
+    {{ item('Upload File', '/', not vt_mode) }}
+    {{ item('Download from VirusTotal', '/?mode=virustotal', vt_mode) }}
+{% endcall %}
+{% endif %}
+
+{% if vt_mode and (show_vt or acquisition_job or acquisition_error) %}
+<section class="panel">
+    {% if acquisition_error %}
+    <div class="form-error" role="alert">
+        {{ acquisition_error }}
+        {% if acquisition_job %}<p class="form-note">Job ID <code>{{ acquisition_job.id }}</code></p>{% endif %}
+    </div>
+    {% endif %}
+    {% if acquisition_job and acquisition_job.status in ('pending', 'in_progress') %}
+    <p role="status" data-acquisition-pending>
+        {% if acquisition_job.status == 'pending' %}Waiting to acquire the file.{% else %}Downloading and verifying the file.{% endif %}
+    </p>
+    <p class="hash">{{ acquisition_job.requested_hash }}</p>
+    <a class="button-secondary" href="{{ request.url.path }}">Refresh status</a>
+    {% elif not vt_operational %}
+    <p role="status">{% if vt_availability == 'unconfigured' and show_vt %}
+            Configure an authorized API key in Settings → Features.
+        {% else %}VirusTotal acquisition is currently unavailable.{% endif %}</p>
+    {% endif %}
+    {% if vt_operational and (not acquisition_job or acquisition_job.status == "failed") %}
+    <form action="/upload/acquisitions" method="post" data-acquisition-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="field-label" for="file-hash">File Hash</label>
+        <input class="text-input" id="file-hash" name="file_hash" maxlength="256" spellcheck="false" autocomplete="off" required aria-describedby="hash-formats">
+        <p class="form-note" id="hash-formats">MD5, SHA-1, or SHA-256. The site’s upload protection settings apply.</p>
+        <button type="submit">Download from VirusTotal</button>
+        <span class="form-note" data-submit-status role="status"></span>
+    </form>
+    {% elif not vt_operational %}
+    <a class="button-secondary" href="/">Upload File</a>
+    {% endif %}
+</section>
+{% else %}
 <section class="panel">
     <div class="panel-title">UPLOAD SAMPLE</div>
 
@@ -27,6 +68,7 @@
         <a class="button-secondary button-inline" href="/paste">CREATE TEXT PASTE</a>
     </form>
 </section>
+{% endif %}
 
 <section class="warning">
     <strong>CAUTION</strong>

@@ -1,22 +1,37 @@
+import hashlib
 import secrets
+from dataclasses import replace
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .audit import record_event
+from .acquisition import AcquisitionOwner, acquisition_workers, enqueue, owned_job
+from .audit import client_ip, record_event
+from .features import (
+    FEATURES as MANAGED_FEATURES,
+    VIRUSTOTAL,
+    FeatureState,
+    feature_state,
+    candidate_credential,
+    remove_credential,
+    settings_row,
+    write_credential,
+)
+from .ingestion import get_application_settings, register_upload
 from .config import settings
 from .database import Base, SessionLocal, engine
-from .models import ApiToken, ApplicationSettings, AuditEvent, Paste, Role, StoredFile, User
+from .models import AcquisitionJob, AcquisitionTokenOwner, ApiToken, ApplicationSettings, AuditEvent, Paste, Role, StoredFile, User, utcnow
 from .middleware import SecurityHeadersMiddleware
 from .access import default_landing_path, get_permissions, get_role, has_feature, require_feature
 from .rbac import (
@@ -39,6 +54,7 @@ from .security import (
 )
 from .storage import UploadTooLarge, download_filename, resolve_storage_file, save_upload
 from .version import __version__
+from .virustotal import ERRORS as ACQUISITION_ERRORS, AcquisitionError, normalize_hash, test_connection
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -74,7 +90,8 @@ async def lifespan(app: FastAPI):
         if db.get(ApplicationSettings, 1) is None:
             db.add(ApplicationSettings(id=1, protect_uploads=True, archive_password="infected"))
             db.commit()
-    yield
+    async with acquisition_workers():
+        yield
 
 
 app = FastAPI(
@@ -108,16 +125,6 @@ def get_db():
         db.close()
 
 
-def get_application_settings(db: Session) -> ApplicationSettings:
-    app_settings = db.get(ApplicationSettings, 1)
-    if app_settings is None:
-        app_settings = ApplicationSettings(id=1, protect_uploads=True, archive_password="infected")
-        db.add(app_settings)
-        db.commit()
-        db.refresh(app_settings)
-    return app_settings
-
-
 def session_user(request: Request, db: Session) -> User | None:
     user_id = request.session.get("user_id")
     if not user_id:
@@ -145,7 +152,7 @@ def require_admin_user(request: Request, db: Session) -> User:
 def active_navigation(request: Request) -> str:
     # FastAPI supplies the matched route pattern without query parameters.
     path = request.scope["route"].path
-    if path == "/upload":
+    if path == "/upload" or path.startswith("/upload/"):
         return "/"
     if path.startswith("/admin/"):
         return "/".join(path.split("/", 3)[:3])
@@ -186,23 +193,9 @@ async def persist_upload(
             detail=f"Upload exceeds configured {max_gib:g} GiB limit.",
         ) from exc
 
-    record = StoredFile(
-        original_filename=saved.original_filename,
-        stored_filename=saved.stored_filename,
-        content_type=saved.content_type,
-        size=saved.size,
-        md5=saved.md5,
-        sha1=saved.sha1,
-        sha256=saved.sha256,
-        download_token=saved.download_token,
-        is_archived=saved.is_archived,
-        archive_password=saved.archive_password,
-    )
-
     try:
-        db.add(record)
+        record = register_upload(db, saved)
         db.commit()
-        db.refresh(record)
     except Exception:
         resolve_storage_file(saved.stored_filename).unlink(missing_ok=True)
         db.rollback()
@@ -265,15 +258,11 @@ def create_paste_record(
 
 
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, db: Session = Depends(get_db)):
+def home(request: Request, mode: str = "", db: Session = Depends(get_db)):
     user = session_user(request, db)
     if user and not user.must_change_password and not has_feature(db, user, "upload"):
         raise HTTPException(status_code=403, detail="Upload is not permitted for this role.")
-    return templates.TemplateResponse(
-        request=request,
-        name="index.html",
-        context=template_context(request, db),
-    )
+    return render_upload(request, db, vt_mode=mode == VIRUSTOTAL)
 
 
 @app.post("/upload", response_class=HTMLResponse)
@@ -294,16 +283,120 @@ async def web_upload(
         username=user.username if user else None,
     )
 
+    return upload_result(request, db, record)
+
+
+def upload_result(request: Request, db: Session, record: StoredFile, acquisition: AcquisitionJob | None = None):
     return templates.TemplateResponse(
         request=request,
         name="upload_complete.html",
         context=template_context(
-            request,
-            db,
-            file=record,
+            request, db, file=record, acquisition=acquisition,
             download_url=request.url_for("download_file", token=record.download_token),
         ),
+        headers={"Cache-Control": "no-store"},
     )
+
+
+def acquisition_denied(
+    request: Request, db: Session, error: AcquisitionError, username: str | None = None, *,
+    origin: str, file_hash: str = "",
+):
+    try:
+        _, digest = normalize_hash(file_hash)
+    except AcquisitionError:
+        digest = None
+    detail = f"origin={origin} source=virustotal outcome={error.code}"
+    if digest:
+        detail += f" hash={digest}"
+    record_event(
+        db, request, "ACQUISITION_DENIED", username=username,
+        detail=detail,
+    )
+
+
+def web_acquisition_allowed(db: Session, user: User | None, state: FeatureState) -> bool:
+    if user is None:
+        return state.options.allow_anonymous
+    return not user.must_change_password and {"upload", "acquire"} <= get_permissions(db, user)
+
+
+def render_upload(request: Request, db: Session, *, vt_mode=False, status=200, **context):
+    user = session_user(request, db)
+    state = feature_state(db)
+    allowed = web_acquisition_allowed(db, user, state)
+    role = get_role(db, user)
+    administrator = bool(role and role.name == ADMINISTRATOR_ROLE and not user.must_change_password)
+    show_vt = (allowed and state.operational) or (administrator and state.enabled)
+    if user is None and show_vt and "acquisition_session" not in request.session:
+        request.session["acquisition_session"] = secrets.token_urlsafe(32)
+    return templates.TemplateResponse(
+        request=request, name="index.html", status_code=status,
+        context=template_context(
+            request, db, vt_mode=vt_mode, show_vt=show_vt, vt_operational=state.operational and allowed,
+            vt_availability=state.availability, **context,
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def web_acquisition_owner(
+    request: Request, db: Session, *, submitting: bool = False, file_hash: str = "", csrf_token: str | None = None,
+) -> AcquisitionOwner:
+    user = session_user(request, db)
+    state = feature_state(db) if submitting or user else None
+    if user and web_acquisition_allowed(db, user, state):
+        return AcquisitionOwner(user.id, user.username)
+    if user is None:
+        session_id = request.session.get("acquisition_session")
+        if submitting and web_acquisition_allowed(db, None, state):
+            if not session_id:
+                validate_csrf(request, csrf_token)
+                session_id = secrets.token_urlsafe(32)
+                request.session["acquisition_session"] = session_id
+        if session_id:
+            return AcquisitionOwner(None, "anonymous", session_digest=hashlib.sha256(session_id.encode()).hexdigest())
+    code = "permission_denied" if user else "authentication_required"
+    error = AcquisitionError(code)
+    if submitting:
+        acquisition_denied(
+            request, db, error, user.username if user else None,
+            origin="web" if user else "anonymous", file_hash=file_hash,
+        )
+    raise HTTPException(status_code=error.status_code if submitting or user else 404, detail=error.message)
+
+
+@app.post("/upload/acquisitions")
+async def web_acquire(
+    request: Request, file_hash: str = Form(max_length=256), csrf_token: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    owner = web_acquisition_owner(request, db, submitting=True, file_hash=file_hash, csrf_token=csrf_token)
+    validate_csrf(request, csrf_token)
+    try:
+        job = enqueue(db, owner, "virustotal", file_hash, client_ip(request))
+    except AcquisitionError as error:
+        acquisition_denied(
+            request, db, error, owner.username,
+            origin="anonymous" if owner.session_digest else "web", file_hash=file_hash,
+        )
+        return render_upload(request, db, vt_mode=True, status=error.status_code, acquisition_error=error.message)
+    return RedirectResponse(request.url_for("web_acquisition", job_id=job.id), status_code=303)
+
+
+@app.get("/upload/acquisitions/{job_id}", response_class=HTMLResponse)
+def web_acquisition(job_id: str, request: Request, db: Session = Depends(get_db)):
+    owner = web_acquisition_owner(request, db)
+    job = owned_job(db, owner, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Acquisition job not found.")
+    if job.status == "completed":
+        record = db.get(StoredFile, job.file_id) if job.file_id else None
+        if record is None:
+            raise HTTPException(status_code=404, detail="The acquired file has been deleted.")
+        return upload_result(request, db, record, acquisition=job)
+    error = AcquisitionError(job.error_code).message if job.error_code else None
+    return render_upload(request, db, vt_mode=True, acquisition_job=job, acquisition_error=error)
 
 
 @app.get("/d/{token}", name="download_file")
@@ -515,6 +608,164 @@ def account_settings(
             application_settings=get_application_settings(db),
         ),
     )
+
+
+def feature_administrator(request: Request, db: Session) -> User:
+    user = session_user(request, db)
+    role = get_role(db, user)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    if user.must_change_password or not role or role.name != ADMINISTRATOR_ROLE:
+        raise HTTPException(status_code=403, detail="Administrator access required.")
+    return user
+
+
+def render_features(request: Request, db: Session, *, error: str | None = None, status: int = 200):
+    features = []
+    for definition in MANAGED_FEATURES.values():
+        state = feature_state(db, definition.id)
+        features.append({
+            "definition": definition,
+            "enabled": state.enabled,
+            "availability": state.availability,
+            "options": state.options,
+            "configured": state.configured,
+            "credential_source": state.credential_source,
+            "credential_unavailable": state.credential_unavailable,
+            "download_verified": state.credential_source == "managed" and state.connection_result == "download_verified",
+            "last_probe": request.session.get("feature_probe_result") if definition.id == VIRUSTOTAL else None,
+        })
+    return templates.TemplateResponse(
+        request=request, name="feature_settings.html", status_code=status,
+        context=template_context(
+            request, db, features=features, feature_error=error,
+            saved=request.query_params.get("saved") == "1",
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/account/features", response_class=HTMLResponse)
+def account_features(request: Request, db: Session = Depends(get_db)):
+    feature_administrator(request, db)
+    return render_features(request, db)
+
+
+def add_feature_audit(db: Session, request: Request, actor: str, feature_id: str, event: str, outcome: str):
+    db.add(AuditEvent(
+        event_type=f"FEATURE_{event}", username=actor, source_ip=client_ip(request),
+        detail=f"feature={feature_id} outcome={outcome}",
+    ))
+
+
+@app.post("/account/features/{feature_id}")
+async def save_feature(feature_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = feature_administrator(request, db)
+    if feature_id not in MANAGED_FEATURES:
+        raise HTTPException(status_code=404, detail="Feature not found.")
+    async with request.form() as form:
+        validate_csrf(request, form.get("csrf_token"))
+        enabled = form.get("enabled") == "on"
+        state = feature_state(db, feature_id)
+        options = state.options
+        values = options.model_dump()
+        if any(key in form for key in values if not isinstance(values[key], bool)):
+            for key in values:
+                if isinstance(values[key], bool):
+                    values[key] = form.get(key) == "on"
+                elif key in form:
+                    values[key] = form.get(key)
+        remove = form.get("remove_credential") == "on"
+        try:
+            credential = candidate_credential(form.get("credential", "")).get_secret_value()
+        except ValueError:
+            return render_features(request, db, error="Enter a valid API key.", status=400)
+
+    try:
+        updated = type(options).model_validate(values)
+    except ValidationError:
+        return render_features(request, db, error="Enter acquisition limits within the displayed ranges.", status=400)
+    if credential and remove:
+        return render_features(request, db, error="Enter a valid API key or select removal.", status=400)
+
+    row = settings_row(db, feature_id, enabled, updated)
+    old_ref = row.credential_ref
+    try:
+        if credential:
+            row.credential_ref = write_credential(credential)
+            event = "CREDENTIAL_REPLACED" if state.configured else "CREDENTIAL_CONFIGURED"
+            add_feature_audit(db, request, actor.username, feature_id, event, "saved")
+        elif remove:
+            row.credential_ref = "removed"
+            add_feature_audit(db, request, actor.username, feature_id, "CREDENTIAL_REMOVED", "saved")
+        if state.enabled != enabled:
+            add_feature_audit(db, request, actor.username, feature_id, "ENABLED" if enabled else "DISABLED", "saved")
+        for option, event in state.definition.audited_toggles:
+            if getattr(state.options, option) != getattr(updated, option):
+                outcome = "enabled" if getattr(updated, option) else "disabled"
+                add_feature_audit(db, request, actor.username, feature_id, event, outcome)
+        limits = set(state.definition.limit_fields)
+        if state.options.model_dump(include=limits) != updated.model_dump(include=limits):
+            add_feature_audit(db, request, actor.username, feature_id, "LIMITS_CHANGED", "saved")
+        if credential or remove:
+            row.connection_result = None
+            row.connection_checked_at = None
+        add_feature_audit(db, request, actor.username, feature_id, "CONFIGURATION_CHANGED", "saved")
+        db.commit()
+    except Exception:
+        db.rollback()
+        # A failed save leaves any unreferenced file for startup cleanup.
+        return render_features(request, db, error="DropZone could not save the feature settings.", status=500)
+    if credential or remove:
+        request.session.pop("feature_probe_result", None)
+    if old_ref != row.credential_ref:
+        try:
+            remove_credential(old_ref)
+        except OSError:
+            # A subsequent startup removes unreferenced credentials.
+            pass
+    return RedirectResponse("/account/features?saved=1", status_code=303)
+
+
+@app.post("/account/features/virustotal/test")
+async def test_virustotal_connection(request: Request, db: Session = Depends(get_db)):
+    actor = feature_administrator(request, db).username
+    async with request.form() as form:
+        validate_csrf(request, form.get("csrf_token"))
+        try:
+            candidate = candidate_credential(form.get("credential", ""))
+        except ValueError:
+            return JSONResponse(
+                {"code": "invalid_credential_format", "message": "Enter a valid VirusTotal API key."},
+                status_code=422, headers={"Cache-Control": "no-store"},
+            )
+    state = feature_state(db)
+    db.rollback()
+    if candidate.get_secret_value():
+        source = "candidate"
+        state = replace(state, credential=candidate, credential_unavailable=False)
+    else:
+        source = {"managed": "saved", "environment": "environment"}.get(state.credential_source, "none")
+    result = "ok"
+    try:
+        await test_connection(state)
+        message = "Connection successful. File report access verified. Download entitlement was not tested."
+    except AcquisitionError as error:
+        result = error.code
+        message = error.message
+    if source == "candidate":
+        message = "Unsaved candidate key. " + message
+    elif state.configured or state.credential_unavailable:
+        label = "Environment API key" if state.credential_source == "environment" else "Saved API key"
+        message = f"{label}. {message}"
+    probe = {
+        "code": result, "source": source, "message": message,
+        "checked_at": utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+    add_feature_audit(db, request, actor, VIRUSTOTAL, "CONNECTION_TEST", f"{result} credential_source={source}")
+    db.commit()
+    request.session["feature_probe_result"] = probe
+    return JSONResponse(probe, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/account/password", response_class=HTMLResponse)
@@ -1243,6 +1494,7 @@ def admin_api(request: Request, db: Session = Depends(get_db)):
             db,
             tokens=tokens,
             api_scopes=API_SCOPES,
+            vt_operational=feature_state(db).operational,
             new_token=None,
         ),
     )
@@ -1273,6 +1525,8 @@ def admin_api_create_token(
     invalid = [scope for scope in clean_scopes if scope not in API_SCOPES]
     if invalid or not clean_scopes:
         raise HTTPException(status_code=400, detail="Select one or more valid API scopes.")
+    if "files:acquire" in clean_scopes:
+        require_feature(db, user, "acquire")
 
     raw_token, token_hash, token_prefix = generate_api_token()
     token = ApiToken(
@@ -1283,6 +1537,9 @@ def admin_api_create_token(
         created_by=user.username,
     )
     db.add(token)
+    if "files:acquire" in clean_scopes:
+        db.flush()
+        db.add(AcquisitionTokenOwner(token_id=token.id, user_id=user.id))
     db.commit()
     db.refresh(token)
     record_event(
@@ -1304,6 +1561,7 @@ def admin_api_create_token(
             db,
             tokens=tokens,
             api_scopes=API_SCOPES,
+            vt_operational=feature_state(db).operational,
             new_token=raw_token,
         ),
     )
@@ -1401,6 +1659,92 @@ async def api_upload_file(
     token = require_api_scope(db, authorization, "files:write")
     record = await persist_upload(request, sample, db, username=f"api:{token.label}")
     return api_file_dict(record)
+
+
+class AcquisitionRequest(BaseModel):
+    provider: str = Field(max_length=32)
+    file_hash: str = Field(max_length=256)
+
+
+def api_acquisition_owner(request: Request, db: Session, authorization: str | None) -> AcquisitionOwner:
+    try:
+        token = require_api_scope(db, authorization, "files:acquire")
+    except HTTPException as exc:
+        error = AcquisitionError("authentication_required" if exc.status_code == 401 else "permission_denied")
+        if request.method == "POST":
+            acquisition_denied(request, db, error, origin="api")
+        raise HTTPException(
+            status_code=exc.status_code, detail={"code": error.code, "message": error.message}, headers=exc.headers,
+        ) from None
+    binding = db.get(AcquisitionTokenOwner, token.id)
+    user = db.get(User, binding.user_id) if binding else None
+    if not user or not user.is_active or user.must_change_password or not has_feature(db, user, "acquire"):
+        error = AcquisitionError("permission_denied")
+        if request.method == "POST":
+            acquisition_denied(request, db, error, token.created_by, origin="api")
+        raise HTTPException(status_code=403, detail={"code": error.code, "message": error.message})
+    return AcquisitionOwner(user.id, user.username, token.id)
+
+
+def api_acquisition_dict(request: Request, db: Session, job: AcquisitionJob) -> dict:
+    result = {
+        "id": job.id,
+        "provider": job.provider,
+        "requested_hash": job.requested_hash,
+        "hash_type": job.hash_type,
+        "status": job.status,
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+        "status_url": str(request.url_for("api_acquisition", job_id=job.id)),
+        "error": None,
+        "file": None,
+    }
+    if job.error_code:
+        result["error"] = {"code": job.error_code, "message": AcquisitionError(job.error_code).message}
+    if job.status == "completed":
+        record = db.get(StoredFile, job.file_id) if job.file_id else None
+        if record:
+            file = api_file_dict(record)
+            del file["public_download_path"], file["archive_password"]
+            file["download_url"] = str(request.url_for("api_download_file", identifier=record.id))
+            result["file"] = file
+        else:
+            result["error"] = {"code": "file_deleted", "message": "The acquired file has been deleted."}
+    return result
+
+
+@app.post("/api/v1/files/acquire", status_code=202)
+async def api_acquire(
+    data: AcquisitionRequest, request: Request, response: Response,
+    authorization: str | None = Header(None), db: Session = Depends(get_db),
+):
+    owner = api_acquisition_owner(request, db, authorization)
+    try:
+        job = enqueue(db, owner, data.provider, data.file_hash, client_ip(request))
+    except AcquisitionError as error:
+        acquisition_denied(request, db, error, owner.username, origin="api", file_hash=data.file_hash)
+        raise HTTPException(
+            status_code=error.status_code, detail={"code": error.code, "message": error.message},
+        ) from None
+    result = api_acquisition_dict(request, db, job)
+    response.headers["Location"] = result["status_url"]
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/api/v1/files/acquisitions/{job_id}")
+def api_acquisition(
+    job_id: str, request: Request, response: Response,
+    authorization: str | None = Header(None), db: Session = Depends(get_db),
+):
+    owner = api_acquisition_owner(request, db, authorization)
+    job = owned_job(db, owner, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=404, detail={"code": "job_not_found", "message": "Acquisition job not found."},
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return api_acquisition_dict(request, db, job)
 
 
 @app.get("/api/v1/files")

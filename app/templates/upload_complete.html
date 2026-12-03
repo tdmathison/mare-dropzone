@@ -12,6 +12,17 @@
     <div class="panel-title">SAMPLE METADATA</div>
 
     <dl class="metadata">
+        <dt>Source</dt>
+        <dd>{% if acquisition %}VirusTotal{% else %}Local Upload{% endif %}</dd>
+
+        {% if acquisition %}
+        <dt>Requested hash</dt>
+        <dd class="hash">{{ acquisition.requested_hash }}</dd>
+
+        <dt>Acquired</dt>
+        <dd>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</dd>
+        {% endif %}
+
         <dt>Filename</dt>
         <dd>{{ file.original_filename }}</dd>
 

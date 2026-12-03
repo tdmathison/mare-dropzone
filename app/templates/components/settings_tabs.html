@@ -1,0 +1,5 @@
+{% from "components/tabs.html" import bar, item %}
+{% call bar('Settings categories') %}
+    {{ item('General', '/account', settings_category == 'general') }}
+    {{ item('Features', '/account/features', settings_category == 'features') }}
+{% endcall %}

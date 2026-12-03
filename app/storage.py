@@ -1,10 +1,12 @@
 import hashlib
+import os
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from .config import settings
 
@@ -24,6 +26,10 @@ class StoredUpload:
 
 
 class UploadTooLarge(Exception):
+    pass
+
+
+class UploadHashMismatch(Exception):
     pass
 
 
@@ -58,10 +64,14 @@ async def save_upload(
     *,
     protect_with_password: bool,
     archive_password: str,
+    expected_hashes: dict[str, str] | None = None,
+    max_bytes: int | None = None,
+    upload_id: str | None = None,
 ) -> StoredUpload:
     settings.storage_path.mkdir(parents=True, exist_ok=True)
 
-    upload_id = uuid4().hex
+    upload_id = upload_id or uuid4().hex
+    limit = settings.max_upload_bytes if max_bytes is None else min(max_bytes, settings.max_upload_bytes)
     incoming = settings.storage_path / f".{upload_id}.incoming"
     stored_filename = f"{upload_id}.zip" if protect_with_password else f"{upload_id}.sample"
     destination = settings.storage_path / stored_filename
@@ -74,10 +84,10 @@ async def save_upload(
     try:
         # Hash and spool the exact uploaded bytes first. These are the hashes
         # recorded in DropZone even when the final stored object is an archive.
-        with incoming.open("xb") as output:
+        with open(incoming, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
             while chunk := await upload.read(settings.upload_chunk_bytes):
                 total += len(chunk)
-                if total > settings.max_upload_bytes:
+                if total > limit:
                     raise UploadTooLarge
 
                 md5.update(chunk)
@@ -85,10 +95,15 @@ async def save_upload(
                 sha256.update(chunk)
                 output.write(chunk)
 
+        hashes = {"md5": md5.hexdigest(), "sha1": sha1.hexdigest(), "sha256": sha256.hexdigest()}
+        if expected_hashes and any(hashes[kind] != digest for kind, digest in expected_hashes.items()):
+            raise UploadHashMismatch
+
         if protect_with_password:
             if not archive_password:
                 raise ValueError("Archive password cannot be empty when upload protection is enabled.")
-            _create_encrypted_zip(
+            await run_in_threadpool(
+                _create_encrypted_zip,
                 incoming,
                 destination,
                 _safe_archive_member(upload.filename),
@@ -98,7 +113,7 @@ async def save_upload(
         else:
             incoming.replace(destination)
 
-    except Exception:
+    except BaseException:
         incoming.unlink(missing_ok=True)
         destination.unlink(missing_ok=True)
         raise
@@ -110,9 +125,9 @@ async def save_upload(
         stored_filename=stored_filename,
         content_type=upload.content_type,
         size=total,
-        md5=md5.hexdigest(),
-        sha1=sha1.hexdigest(),
-        sha256=sha256.hexdigest(),
+        md5=hashes["md5"],
+        sha1=hashes["sha1"],
+        sha256=hashes["sha256"],
         download_token=secrets.token_urlsafe(32),
         is_archived=protect_with_password,
         archive_password=archive_password if protect_with_password else None,

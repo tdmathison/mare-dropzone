@@ -130,3 +130,67 @@ Typical status codes:
 ## Versioning policy
 
 Clients should use `/api/v1` explicitly. Backward-incompatible changes should be introduced under a new API namespace.
+
+## Acquire a file from VirusTotal
+
+Send `POST /api/v1/files/acquire` with a bearer token that has `files:acquire`.
+The token must be created by an active, authorized user through DropZone’s API
+management page. The creator must retain the acquisition role permission.
+Settings → Features controls availability and the system-wide credential.
+Enabling anonymous browser acquisition does not change this API’s authentication.
+The request body is JSON:
+
+```json
+{"provider": "virustotal", "file_hash": "0123456789abcdef0123456789abcdef"}
+```
+
+`file_hash` accepts hexadecimal MD5 (32 characters), SHA-1 (40), and SHA-256
+(64). DropZone trims surrounding whitespace and accepts either letter case.
+Site-wide upload protection applies automatically.
+
+The POST returns **202 Accepted** with a `Location` header. Poll
+`GET /api/v1/files/acquisitions/{id}` at the returned `status_url` using the
+same token. Polling returns **200** for all job states. A valid token cannot
+inspect jobs created by a different token or through the web interface.
+
+| Response field | Meaning |
+| --- | --- |
+| `id`, `status_url` | Job identifier and URL for polling |
+| `provider`, `requested_hash`, `hash_type` | Provider, normalized digest, and algorithm (`md5`, `sha1`, or `sha256`) |
+| `status` | `pending`, `in_progress`, `completed`, or `failed` |
+| `created_at`, `finished_at` | UTC timestamps. `finished_at` is null until the job is terminal |
+| `error` | Null, or an object with a stable `code` and human-readable `message` |
+| `file` | Null until completion. The file object includes `id`, `original_filename`, `content_type`, `size`, `md5`, `sha1`, `sha256`, `is_archived`, `uploaded_at`, `download_path`, and `download_url` |
+
+The file object contains hashes independently calculated from the original
+bytes. Use the ordinary authenticated download API with `files:read` to
+retrieve the file and the standard file metadata endpoint to obtain its
+archive password, when applicable. The job response contains no file content,
+public bearer link, archive password, or provider credentials.
+
+Submission and ownership errors use `detail.code` and `detail.message`:
+
+| HTTP status | Codes |
+| --- | --- |
+| 401 | `authentication_required` |
+| 403 | `permission_denied` |
+| 404 | `job_not_found` for an unknown or inaccessible job |
+| 422 | `invalid_hash`, `unsupported_provider`; malformed JSON or missing fields use FastAPI’s standard validation response |
+| 429 | `user_busy`, `queue_full` |
+| 502 | `invalid_credentials` or `provider_permissions` when the stored credential has been rejected |
+| 503 | `disabled`, `missing_credentials`, `credential_unavailable`, `unavailable` |
+
+Terminal job codes include `not_found`, `report_unavailable`, `content_unavailable`,
+`invalid_credentials`, `provider_permissions`, `rate_limited`, `quota_exhausted`,
+`provider_unreachable`, `provider_response`, `proxy_failure`, `proxy_authentication`,
+`tls_verification`, `tls_failure`, `timeout`, `too_large`,
+`insufficient_storage`, `hash_mismatch`, `permission_denied`, `disabled`,
+`missing_credentials`, `credential_unavailable`, `unavailable`, `interrupted`, and `ingestion_failed`. Wait before
+resubmitting rate-limited requests. A completed job whose file has since been
+deleted has `file: null` and `error.code: "file_deleted"`.
+
+An identical active request from the same token returns the existing job.
+A new request can complete immediately by reusing a verified file previously
+acquired by that token if it still exists, meets the current size limit, and
+matches the current archive policy. See the [deployment guide](DEPLOYMENT.md#virustotal-acquisition)
+for setup, access, and operational limits.

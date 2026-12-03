@@ -1,0 +1,7 @@
+{% macro bar(label) -%}
+<nav class="route-tabs" aria-label="{{ label }}">{{ caller() }}</nav>
+{%- endmacro %}
+
+{% macro item(label, href, active=false) -%}
+<a href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ label }}</a>
+{%- endmacro %}

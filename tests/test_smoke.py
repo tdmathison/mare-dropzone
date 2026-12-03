@@ -75,7 +75,8 @@ def create_admin():
 
 def assert_active_navigation(response, href):
     assert response.status_code == 200
-    assert re.findall(r'<a href="([^"]+)"[^>]* aria-current="page"', response.text) == [href]
+    main_navigation = re.sub(r'<nav class="route-tabs"[^>]*>.*?</nav>', '', response.text, flags=re.S)
+    assert re.findall(r'<a href="([^"]+)"[^>]* aria-current="page"', main_navigation) == [href]
 
 
 def test_health_upload_login_and_admin_inventory():

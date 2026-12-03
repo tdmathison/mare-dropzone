@@ -1,0 +1,33 @@
+<label class="field-label" for="vt-credential">VirusTotal API Key</label>
+<input class="text-input" id="vt-credential" type="password" name="credential" autocomplete="new-password" maxlength="512" aria-describedby="vt-credential-status"{% if feature.configured %} placeholder="Enter a new API key to replace the existing key"{% endif %}>
+<p class="form-note" id="vt-credential-status">
+    {% if feature.credential_unavailable %}
+        <span aria-hidden="true">!</span> Credential storage unavailable. Check the service credential directory or enter a replacement key.
+    {% elif feature.configured %}
+        <span class="credential-configured"><span aria-hidden="true">✓</span> API key configured</span>
+        {% if feature.credential_source == 'environment' %}through the service environment.{% endif %}
+        Leave blank to retain the currently stored API key.
+    {% else %}API key not configured. {{ feature.definition.requirement }}{% endif %}
+</p>
+<label class="toggle-row">
+    <input type="checkbox" name="remove_credential">
+    <span>Remove credential</span>
+</label>
+<label class="toggle-row">
+    <input type="checkbox" name="allow_anonymous" {% if feature.options.allow_anonymous %}checked{% endif %}>
+    <span>Allow anonymous acquisition</span>
+</label>
+<p class="form-note">Enable only where your VirusTotal agreement permits this use and redistribution.</p>
+<label class="field-label" for="vt-max-bytes">Maximum acquisition file size in bytes</label>
+<input class="text-input" id="vt-max-bytes" type="number" name="max_bytes" min="1" value="{{ feature.options.max_bytes }}" required>
+<p class="form-note">Effective maximum is {{ feature.options.effective_max_bytes }} bytes after applying the server upload limit.</p>
+<label class="field-label" for="vt-timeout">Acquisition request timeout in seconds</label>
+<input class="text-input" id="vt-timeout" type="number" name="timeout" min="0.1" max="900" step="any" value="{{ feature.options.timeout }}" required>
+<label class="field-label" for="vt-concurrency">Maximum concurrent acquisition jobs</label>
+<input class="text-input" id="vt-concurrency" type="number" name="concurrency" min="1" max="8" value="{{ feature.options.concurrency }}" required>
+<label class="field-label" for="vt-queue">Maximum pending and running jobs</label>
+<input class="text-input" id="vt-queue" type="number" name="queue_limit" min="1" max="128" value="{{ feature.options.queue_limit }}" required>
+<label class="field-label" for="vt-anonymous-rate">Anonymous jobs per client address per hour</label>
+<input class="text-input" id="vt-anonymous-rate" type="number" name="anonymous_per_hour" min="1" max="60" value="{{ feature.options.anonymous_per_hour }}" required>
+<label class="field-label" for="vt-anonymous-global">Anonymous jobs across all clients per hour</label>
+<input class="text-input" id="vt-anonymous-global" type="number" name="anonymous_global_per_hour" min="1" max="600" value="{{ feature.options.anonymous_global_per_hour }}" required>

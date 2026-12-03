@@ -5,7 +5,7 @@ from .models import AuditEvent
 
 
 def client_ip(request: Request) -> str | None:
-    # When NGINX is introduced, trusted proxy/header handling will be configured there.
+    # Uvicorn resolves forwarding headers from the configured trusted proxy only.
     return request.client.host if request.client else None
 
 

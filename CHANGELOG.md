@@ -2,6 +2,21 @@
 
 All notable changes to MARE DropZone will be documented in this file.
 
+## Unreleased
+
+- Fixed VirusTotal’s Test Connection action to preserve draft settings and
+  test an unsaved or saved key independently. Added credential and connection
+  feedback, support for the documented signed download host, and sanitized job
+  diagnostics.
+
+- Manage VirusTotal under Settings → Features, with live configuration,
+  protected credential storage, a report-only connection test, and opt-in
+  anonymous acquisition with session ownership and rolling rate limits.
+
+- Added optional VirusTotal file acquisition by MD5, SHA-1, or SHA-256 from
+  the Upload page and scoped REST API, with durable jobs, independent hash
+  verification, and the existing DropZone storage and archive policy.
+
 ## [1.0.0] - 2026-09-12
 
 ### Added
