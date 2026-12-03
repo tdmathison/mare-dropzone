@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 from pathlib import Path
 import zipfile
@@ -72,6 +73,12 @@ def create_admin():
             db.commit()
 
 
+def assert_active_navigation(response, href):
+    assert response.status_code == 200
+    main_navigation = re.sub(r'<nav class="route-tabs"[^>]*>.*?</nav>', '', response.text, flags=re.S)
+    assert re.findall(r'<a href="([^"]+)"[^>]* aria-current="page"', main_navigation) == [href]
+
+
 def test_health_upload_login_and_admin_inventory():
     with TestClient(app) as client:
         health = client.get("/api/v1/health")
@@ -99,6 +106,7 @@ def test_health_upload_login_and_admin_inventory():
         with SessionLocal() as db:
             stored = db.query(StoredFile).filter(StoredFile.original_filename == "sample.bin").first()
             assert stored is not None
+            file_id = stored.id
             assert stored.is_archived is True
             assert stored.archive_password == "infected"
             assert stored.sha256 == __import__("hashlib").sha256(b"MZ-test-data").hexdigest()
@@ -120,6 +128,49 @@ def test_health_upload_login_and_admin_inventory():
         )
         assert login.status_code == 200
         assert "sample.bin" in login.text
+        assert_active_navigation(login, "/admin/files")
+        assert_active_navigation(client.get(f"/admin/files/{file_id}?q=/admin/users"), "/admin/files")
+
+
+def test_active_navigation_for_each_admin_destination():
+    marker = 'name="csrf_token" value="'
+    with TestClient(app) as client:
+        create_admin()
+        page = client.get("/login?next=/admin/users")
+        assert_active_navigation(page, "/login")
+        csrf = page.text.split(marker, 1)[1].split('"', 1)[0]
+        client.post(
+            "/login",
+            data={
+                "username": "tester",
+                "password": "correct-horse-battery-staple",
+                "csrf_token": csrf,
+            },
+        )
+        for href in (
+            "/admin", "/admin/files", "/admin/pastes", "/admin/audit", "/",
+            "/admin/api", "/admin/users", "/admin/roles", "/account", "/paste",
+        ):
+            assert_active_navigation(client.get(href), href)
+            assert_active_navigation(client.get(f"{href}?q=/admin/api"), href)
+
+        page = client.get("/paste")
+        csrf = page.text.split(marker, 1)[1].split('"', 1)[0]
+        client.post(
+            "/paste",
+            data={"title": "navigation-test", "syntax": "text", "content": "example", "csrf_token": csrf},
+        )
+        pastes = client.get("/admin/pastes")
+        detail = re.search(r'href="(/admin/pastes/[^"]+)">navigation-test</a>', pastes.text)
+        assert detail is not None
+        assert_active_navigation(client.get(detail[1]), "/admin/pastes")
+
+        output = client.post(
+            "/upload",
+            data={"csrf_token": csrf},
+            files={"sample": ("navigation.txt", b"example")},
+        )
+        assert_active_navigation(output, "/")
 
 
 def test_production_runtime_validation_rejects_insecure_settings():
@@ -172,6 +223,7 @@ def test_user_management_and_forced_password_change():
         )
         assert created.status_code == 200
         assert "TEMPORARY PASSWORD" in created.text
+        assert_active_navigation(created, "/admin/users")
 
         secret_marker = '<code class="token-secret">'
         temporary_password = created.text.split(secret_marker, 1)[1].split("</code>", 1)[0]
@@ -288,8 +340,8 @@ def test_roles_and_feature_enforcement():
         assert ">AUDIT<" not in analyst_login.text
         assert ">USERS<" not in analyst_login.text
         assert ">ROLES<" not in analyst_login.text
-        assert client.get("/admin/files").status_code == 200
-        assert client.get("/admin/pastes").status_code == 200
+        assert_active_navigation(client.get("/admin/files"), "/admin/files")
+        assert_active_navigation(client.get("/admin/pastes"), "/admin/pastes")
         assert client.get("/admin/audit").status_code == 403
         assert client.get("/admin/users").status_code == 403
         assert client.get("/admin/roles").status_code == 403

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Features // {{ app_name }}{% endblock %}
+{% block content %}
+<section class="hero compact">
+    <p class="eyebrow">SYSTEM SETTINGS</p>
+    <h1>Settings</h1>
+</section>
+{% set settings_category = 'features' %}
+{% include "components/settings_tabs.html" %}
+{% if saved %}<p class="success-box" role="status">Feature settings saved.</p>{% endif %}
+{% if feature_error %}<p class="form-error" role="alert">{{ feature_error }}</p>{% endif %}
+{% for feature in features %}
+<section class="panel settings-panel" aria-labelledby="{{ feature.definition.id }}-heading">
+    <h2 id="{{ feature.definition.id }}-heading">{{ feature.definition.name }}</h2>
+    <p>{{ feature.definition.description }}</p>
+    <p class="form-note">
+        {% if feature.availability == 'disabled' %}Disabled
+        {% elif feature.availability == 'operational' %}Enabled · Operational
+        {% elif feature.availability == 'unconfigured' %}Enabled · Configuration required
+        {% else %}Enabled · Temporarily unavailable{% endif %}
+    </p>
+    <form action="/account/features/{{ feature.definition.id }}" method="post" class="feature-settings" data-feature-settings>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="toggle-row">
+            <input class="feature-toggle" type="checkbox" name="enabled" {% if feature.enabled %}checked{% endif %}>
+            <span>Enable {{ feature.definition.name }}</span>
+        </label>
+        <div class="feature-options">
+            {% include feature.definition.options_template %}
+            {% if feature.definition.can_test %}
+            <section aria-labelledby="{{ feature.definition.id }}-connection-heading">
+                <h3 id="{{ feature.definition.id }}-connection-heading">Connection Status</h3>
+                <p class="form-note" role="status" data-feature-test-result>
+                    {% if feature.last_probe %}{{ feature.last_probe.message }} · {{ feature.last_probe.checked_at }}
+                    {% else %}API connectivity has not been tested in this session.{% endif %}
+                </p>
+                <p class="form-note">
+                    {% if feature.download_verified %}File download capability verified by a completed acquisition using the saved key.
+                    {% else %}File download capability has not been verified for the effective API key.{% endif %}
+                </p>
+                <button type="button" class="button-secondary" data-feature-test-url="/account/features/{{ feature.definition.id }}/test">Test Connection</button>
+            </section>
+            {% endif %}
+        </div>
+        <button type="submit">Save Settings</button>
+    </form>
+</section>
+{% endfor %}
+{% endblock %}

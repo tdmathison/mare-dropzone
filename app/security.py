@@ -65,6 +65,7 @@ def validate_csrf(request: Request, supplied_token: str | None) -> None:
 API_SCOPES = {
     "files:read": "List, inspect, and download stored files",
     "files:write": "Upload new files",
+    "files:acquire": "Request VirusTotal acquisitions and view their results",
     "files:delete": "Delete stored files",
     "pastes:read": "List, inspect, and retrieve pastes",
     "pastes:write": "Create new pastes",

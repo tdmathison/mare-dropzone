@@ -138,3 +138,50 @@ class ApiToken(Base):
     @property
     def is_active(self) -> bool:
         return self.revoked_at is None
+
+
+class AcquisitionTokenOwner(Base):
+    __tablename__ = "acquisition_token_owners"
+
+    token_id: Mapped[str] = mapped_column(ForeignKey("api_tokens.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+
+
+class AcquisitionJob(Base):
+    __tablename__ = "acquisition_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    requested_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    hash_type: Mapped[str] = mapped_column(String(8), nullable=False)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    username: Mapped[str] = mapped_column(String(128), nullable=False)
+    token_id: Mapped[str | None] = mapped_column(ForeignKey("api_tokens.id"), index=True)
+    source_ip: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), index=True, nullable=False, default="pending")
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    file_id: Mapped[str | None] = mapped_column(ForeignKey("files.id", ondelete="SET NULL"), index=True)
+    provider_reference: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FeatureSettings(Base):
+    __tablename__ = "feature_settings"
+
+    feature_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    options: Mapped[str] = mapped_column(Text, nullable=False)
+    credential_ref: Mapped[str | None] = mapped_column(String(32))
+    connection_result: Mapped[str | None] = mapped_column(String(64))
+    connection_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revision: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+class AnonymousAcquisition(Base):
+    __tablename__ = "anonymous_acquisitions"
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("acquisition_jobs.id", ondelete="CASCADE"), primary_key=True)
+    session_digest: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    client_address: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=utcnow, nullable=False)

@@ -3,6 +3,7 @@ FEATURES = {
     "files": "Files",
     "pastes": "Pastes",
     "upload": "Upload",
+    "acquire": "Acquire files from VirusTotal",
     "api": "API",
     "audit": "Audit",
     "users": "Users",

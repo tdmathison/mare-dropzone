@@ -220,3 +220,168 @@ journalctl -u dropzone
 The application audit log is separate and stored in SQLite; it is visible through the authenticated web interface.
 
 NGINX access/error logs use the distribution's normal NGINX logging configuration.
+
+## VirusTotal acquisition
+
+DropZone uses the official VirusTotal v3 file report and download endpoints.
+Confirm that the organization’s license and credential authorize sample
+downloads and the intended storage and sharing. A credential that only
+queries file reports does not authorize downloading. See the
+[VirusTotal download API reference](https://docs.virustotal.com/reference/files-download).
+
+Open **Settings → Features** as an administrator. Enable **VirusTotal File
+Acquisition**, enter the system-wide key, configure the limits, and select
+**Save Settings**. Changes take effect on the next request. **Test Connection**
+uses the key currently entered in the form, or the saved or environment key
+when that field is blank. The test leaves draft values and persisted settings
+intact. Connection Status shows the most recent test in the current browser
+session. The test requests file-report metadata for a fixed harmless hash.
+A completed acquisition is the evidence that a managed key was able to
+download a file.
+
+DropZone stores UI-managed credentials as service-owned `0600` files under
+`/srv/dropzone/files/.feature-secrets` in production. The directory is `0700`.
+The database stores a reference, not the key. Include this directory in protected
+backups of the file store. A blank credential field preserves the current
+credential. **Remove credential** removes the managed key and suppresses
+environment fallback. Disabling the feature retains its configuration.
+
+The legacy `DROPZONE_VIRUSTOTAL_ENABLED`, `DROPZONE_VIRUSTOTAL_MAX_BYTES`,
+`DROPZONE_VIRUSTOTAL_TIMEOUT`, `DROPZONE_VIRUSTOTAL_CONCURRENCY`, and
+`DROPZONE_VIRUSTOTAL_QUEUE_LIMIT` values initialize the effective state until its
+first save. Thereafter, the database settings take precedence. An existing
+`DROPZONE_VIRUSTOTAL_API_KEY` remains a fallback until an administrator replaces
+or explicitly removes it. The UI identifies an environment-supplied credential.
+The following service-level limits still apply:
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `DROPZONE_VIRUSTOTAL_CONNECT_TIMEOUT` | `5` | Connection timeout in seconds |
+| `DROPZONE_VIRUSTOTAL_DISK_RESERVE_BYTES` | `268435456` | Free space to reserve on the storage filesystem, plus working space for each configured worker |
+| `DROPZONE_MAX_UPLOAD_BYTES` | `10737418240` | Upper bound on the feature’s file size setting |
+
+Default managed limits are 100 MiB per acquisition, 120 seconds per provider
+request, one concurrent acquisition and 16 pending plus running jobs. Anonymous
+acquisition is off by default. When enabled, its default rolling limits are
+three accepted jobs per client address and 20 across all clients per hour.
+Adjust these values to the organization’s usage agreement and quota.
+A session and a network address can each have one active anonymous job.
+The anonymous queue can occupy at most half the total queue, rounded down with
+a minimum of one slot, and queued authenticated jobs are prioritized.
+
+Keep the existing single Uvicorn process. A storage-directory lock prevents
+two processes from managing the same queue. A user can have one active job,
+counting both web and API requests. DropZone serializes active jobs with the
+same requested hash. On restart pending jobs can resume, while interrupted
+in-progress jobs are marked failed and their staging paths are cleaned. Jobs
+already running at the moment an administrator disables acquisition or changes
+settings may finish under their original configuration. Pending jobs are checked
+against current policy before contacting VirusTotal.
+The queue, token bindings, job ownership, and acquisition history live in
+SQLite. Keep the existing backup procedure for the database and file storage.
+
+Allow outbound HTTPS on TCP 443 to `www.virustotal.com`, the documented signed
+download host `vtsamples.commondatastorage.googleapis.com`, and trusted provider
+download hosts under `virustotal.com` and `storage.googleapis.com`.
+Allow outbound DNS or use the existing outbound proxy. HTTPX respects
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` and verifies TLS.
+DropZone strips the API key before following signed download redirects.
+No inbound firewall changes are required. Only enable anonymous acquisition on
+approved networks with an applicable Nginx CIDR policy. The Nginx proxy must
+overwrite `X-Forwarded-For` with `$remote_addr` and Uvicorn must trust only the
+local Nginx proxy. Retain existing CIDR allow and deny directives. Authenticated
+users always follow role-based access, and the REST API always requires a token.
+Anonymous job status and results require the initiating browser session. The
+result contains the same capability download link used by existing DropZone
+uploads. Treat that link as a secret.
+
+Administrators have the acquisition permission by default. Grant
+**Acquire files from VirusTotal** on an existing custom role to delegate it.
+For web use the role also needs **Upload**. To issue a token with
+`files:acquire`, the creator needs both **API** and the acquisition
+permission. Status polling uses the original token. Add `files:read`
+only if the integration needs normal authenticated file downloads.
+
+DropZone reuses a verified, present file only if it was previously acquired
+by the same web user, exact API token, or anonymous browser session, meets the active file-size cap, and
+uses the current archive policy. Local uploads and other principals’ results
+are excluded from reuse. Duplicate content can therefore be stored when
+different principals request it. Existing DropZone file access policies
+continue to apply.
+
+If a job fails, check its error code or the audit event. A report plus a
+content-unavailable error means VirusTotal could not serve the file.
+A permission error requires checking the credential’s download entitlement.
+For connectivity or timeouts, check the outbound proxy, DNS and TLS trust.
+For insufficient storage, check free space in the file storage filesystem.
+DropZone does not retry provider quota rejections automatically. Managed settings
+show recent quota or connectivity failures as temporarily unavailable. Acquisition
+and configuration audit events record operational metadata and credential
+presence only.
+
+### Diagnose an acquisition failure
+
+Copy the Job ID from the web error or use the API acquisition job’s `id`.
+On the DropZone host, replace the value below with that ID:
+
+```bash
+job_id='PASTE-JOB-UUID-HERE'
+sudo journalctl -u dropzone --since '30 minutes ago' --no-pager | grep -F "job=$job_id "
+```
+
+For connection tests or service-level credential retrieval failures:
+
+```bash
+sudo journalctl -u dropzone --since '30 minutes ago' --no-pager |
+  grep -E 'operation=connection_test|operation=client_setup|stage=credential_retrieval'
+```
+
+The provider entries show the metadata, authorized download, or signed
+download operation, with HTTP status, sanitized content type and provider
+error code, redirect flag, duration, and classification. Acquisition entries
+identify verification, storage, or result registration failures. A
+`untrusted_or_missing_redirect` reason warrants checking the approved
+download hosts with VirusTotal. `html_from_api` or
+`unexpected_json_content_type` warrants checking the outbound gateway or
+proxy. A `407` or `proxy_authentication` warrants checking proxy
+authentication. For `tls_verification`, verify the service CA configuration.
+Job logs omit API keys, signed URLs, proxy credentials, and response bodies.
+
+### Upgrade an existing deployment
+
+From a checkout containing this release, stop DropZone, back up the database,
+file storage, and protected environment, then run the existing updater.
+These commands use the default production paths.
+
+```bash
+sudo systemctl stop dropzone
+backup_dir=$(sudo mktemp -d /var/backups/dropzone.XXXXXX)
+sudo tar -C / -cpf "$backup_dir/dropzone.tar" \
+  var/lib/dropzone srv/dropzone/files etc/dropzone/dropzone.env
+sudo ./deploy/update.sh
+sudo systemctl is-active dropzone
+curl -fsS https://dropzone.example.com/api/v1/health
+```
+
+Replace the example host with the deployed hostname. Normal startup creates
+the additive `feature_settings` and `anonymous_acquisitions` tables and creates
+the existing acquisition tables if upgrading from a version that predates them.
+Previously configured environment defaults take effect immediately and existing
+files, jobs, and tokens require no backfill.
+
+Before enabling anonymous acquisition on an upgraded installation, edit the
+active DropZone Nginx site (normally `/etc/nginx/sites-available/dropzone`) and
+set the proxy header below. Preserve the site’s hostname, TLS and CIDR rules.
+
+```nginx
+proxy_set_header X-Forwarded-For $remote_addr;
+```
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+Then open **Settings → Features**, save the feature settings and run **Test
+Connection**. Verify local upload and an authorized harmless acquisition in
+the target deployment.

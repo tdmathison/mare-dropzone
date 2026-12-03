@@ -27,7 +27,7 @@
 
             <div class="field-label">SCOPES</div>
             <div class="scope-grid">
-            {% for scope, description in api_scopes.items() %}
+            {% for scope, description in api_scopes.items() if scope != 'files:acquire' or 'acquire' in current_permissions %}
                 <label class="scope-option">
                     <input type="checkbox" name="scopes" value="{{ scope }}">
                     <span><strong>{{ scope }}</strong><small>{{ description }}</small></span>
@@ -52,6 +52,19 @@ python scripts/dz.py download &lt;sha256&gt;
 python scripts/dz.py paste notes.txt --syntax text</pre>
     </div>
 </section>
+
+{% if vt_operational %}
+<section class="panel">
+    <div class="panel-title">VIRUSTOTAL ACQUISITION API</div>
+    <p>Use a bearer token with <code>files:acquire</code> to submit
+        <code>POST /api/v1/files/acquire</code> with <code>provider</code> set to
+        <code>virustotal</code> and <code>file_hash</code> set to an MD5, SHA-1, or SHA-256.</p>
+    <p>Poll the returned <code>status_url</code> with the same token. The job status is
+        <code>pending</code>, <code>in_progress</code>, <code>completed</code>, or
+        <code>failed</code>. Completed jobs return verified file metadata and a DropZone
+        download URL, which requires <code>files:read</code>. Failed jobs return a stable <code>error.code</code>.</p>
+</section>
+{% endif %}
 
 <section class="panel panel-spaced">
     <div class="panel-title">TOKENS</div>
