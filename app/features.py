@@ -1,3 +1,4 @@
+import base64
 import logging
 import os
 import re
@@ -7,12 +8,14 @@ from datetime import timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from Cryptodome.Cipher import AES
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .models import FeatureSettings, utcnow
+from .sandbox_provider import JOE, JoeOptions
 
 
 logger = logging.getLogger("uvicorn.error.dropzone.features")
@@ -43,6 +46,7 @@ class FeatureDefinition:
     enabled_default: Callable[[], bool]
     environment_credential: Callable[[], SecretStr]
     can_test: bool = False
+    encrypt_credential: bool = False
     audited_toggles: tuple[tuple[str, str], ...] = ()
     limit_fields: tuple[str, ...] = ()
 
@@ -58,6 +62,8 @@ class FeatureState:
     connection_result: str | None = None
     revision: str | None = None
     credential_unavailable: bool = False
+    credential_error: str | None = None
+    credential_encrypted: bool = False
 
     @property
     def operational(self) -> bool:
@@ -79,6 +85,13 @@ def _defaults() -> VirusTotalOptions:
 
 VIRUSTOTAL = "virustotal"
 FEATURES = {
+    JOE: FeatureDefinition(
+        JOE, "JoeSandbox Integration", "View DropZone sandbox analysis records and discover available systems.",
+        "An approved HTTPS API endpoint and a JoeSandbox API key.",
+        "components/joesandbox_options.html", JoeOptions, lambda: False, lambda: SecretStr(""),
+        can_test=True, encrypt_credential=True,
+        audited_toggles=(("allow_anonymous_analysis", "ANONYMOUS_SANDBOX_ACCESS"),),
+    ),
     VIRUSTOTAL: FeatureDefinition(
         VIRUSTOTAL,
         "VirusTotal File Acquisition",
@@ -109,9 +122,72 @@ def candidate_credential(value: object) -> SecretStr:
     raise ValueError("Invalid credential format")
 
 
-def write_credential(value: str) -> str:
+CREDENTIAL_ERRORS = {
+    "encryption_key_missing": "DROPZONE_FEATURE_ENCRYPTION_KEY is missing. Configure it and restart DropZone.",
+    "encryption_key_empty": "DROPZONE_FEATURE_ENCRYPTION_KEY is empty. Configure it and restart DropZone.",
+    "encryption_key_invalid": "DROPZONE_FEATURE_ENCRYPTION_KEY must be base64 for exactly 32 bytes. Correct it and restart DropZone.",
+    "credential_decrypt_failed": "The saved API key could not be decrypted. Restore the original encryption key or replace the saved API key.",
+}
+SEALED_PREFIX = "aes-gcm:v1:"
+
+
+class CredentialError(ValueError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(CREDENTIAL_ERRORS[code])
+
+
+def encryption_key() -> bytes:
+    configured = settings.feature_encryption_key
+    if configured is None:
+        raise CredentialError("encryption_key_missing")
+    value = configured.get_secret_value().strip()
+    if not value:
+        raise CredentialError("encryption_key_empty")
+    try:
+        if len(value) == 43 and "=" not in value:
+            value += "="
+        key = base64.b64decode(value, altchars=b"-_", validate=True)
+    except ValueError:
+        raise CredentialError("encryption_key_invalid") from None
+    if len(key) != 32:
+        raise CredentialError("encryption_key_invalid")
+    return key
+
+
+def _cipher(key: bytes, definition: FeatureDefinition, ref: str, nonce: bytes):
+    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+    cipher.update(f"{definition.id}:{ref}".encode())
+    return cipher
+
+
+def _unseal(value: str, definition: FeatureDefinition, ref: str) -> str:
+    key = encryption_key()
+    try:
+        sealed = base64.b64decode(value.removeprefix(SEALED_PREFIX), validate=True)
+        cipher = _cipher(key, definition, ref, sealed[:16])
+        return cipher.decrypt_and_verify(sealed[32:], sealed[16:32]).decode("ascii")
+    except ValueError:
+        raise CredentialError("credential_decrypt_failed") from None
+
+
+def write_credential(value: str, definition: FeatureDefinition, *, previously_encrypted: bool = False) -> str:
     ref = uuid4().hex
     path = _secret_path(ref)
+    try:
+        key = encryption_key()
+    except CredentialError as error:
+        # Keep existing VirusTotal installations usable without an encryption key.
+        if definition.encrypt_credential or previously_encrypted or error.code == "encryption_key_invalid":
+            raise
+    else:
+        nonce = os.urandom(16)
+        cipher = _cipher(key, definition, ref, nonce)
+        encrypted, tag = cipher.encrypt_and_digest(value.encode("ascii"))
+        # JoeSandbox already writes bare base64. The marker distinguishes sealed
+        # VirusTotal files from the legacy plaintext files in the same store.
+        prefix = "" if definition.encrypt_credential else SEALED_PREFIX
+        value = prefix + base64.b64encode(nonce + tag + encrypted).decode("ascii")
     path.parent.mkdir(mode=0o700, exist_ok=True)
     try:
         with open(path, "x", encoding="ascii", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
@@ -152,15 +228,21 @@ def feature_state(db: Session, feature_id: str = VIRUSTOTAL) -> FeatureState:
     enabled = row.enabled if row else definition.enabled_default()
     ref = row.credential_ref if row else None
     unavailable = False
+    error_code = None
+    encrypted = definition.encrypt_credential
     if ref == "removed":
         credential, source = "", "none"
     elif ref:
         try:
             credential = _secret_path(ref).read_text(encoding="ascii").strip()
-        except (OSError, UnicodeError, ValueError) as error:
+            encrypted = encrypted or credential.startswith(SEALED_PREFIX)
+            if encrypted:
+                credential = _unseal(credential, definition, ref)
+        except (OSError, ValueError) as error:
+            error_code = error.code if isinstance(error, CredentialError) else None
             logger.warning(
-                "feature=%s stage=credential_retrieval error=credential_unavailable exception=%s",
-                definition.id, type(error).__name__,
+                "feature=%s stage=credential_retrieval error=%s",
+                definition.id, error_code or "credential_unavailable",
             )
             credential = ""
             unavailable = True
@@ -187,7 +269,7 @@ def feature_state(db: Session, feature_id: str = VIRUSTOTAL) -> FeatureState:
         availability = "unavailable"
     return FeatureState(
         definition, enabled, options, SecretStr(credential), source, availability,
-        result, row.revision if row else None, unavailable,
+        result, row.revision if row else None, unavailable, error_code, encrypted,
     )
 
 

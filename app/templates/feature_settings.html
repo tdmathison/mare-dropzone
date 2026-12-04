@@ -15,7 +15,7 @@
     <p>{{ feature.definition.description }}</p>
     <p class="form-note">
         {% if feature.availability == 'disabled' %}Disabled
-        {% elif feature.availability == 'operational' %}Enabled · Operational
+        {% elif feature.availability == 'operational' %}Enabled · {% if feature.provider_readiness %}Discovery configured{% else %}Operational{% endif %}
         {% elif feature.availability == 'unconfigured' %}Enabled · Configuration required
         {% else %}Enabled · Temporarily unavailable{% endif %}
     </p>
@@ -27,6 +27,38 @@
         </label>
         <div class="feature-options">
             {% include feature.definition.options_template %}
+            {% if feature.provider_readiness %}
+            {% set readiness = feature.provider_readiness %}
+            <dl class="metadata">
+                <dt>Readiness</dt><dd>{{ readiness.code|replace('_', ' ')|capitalize }}</dd>
+                <dt>Credentials</dt><dd>{{ 'Configured' if readiness.credential_configured else 'Missing or unreadable' }}</dd>
+                <dt>Authentication</dt><dd>{{ 'Previously verified' if readiness.authentication_verified else 'Unverified' }}</dd>
+                <dt>Environment catalog</dt><dd>{{ 'Ready' if readiness.environment_discovery_ready else 'Needs discovery' }}</dd>
+                <dt>Default environment</dt><dd>{% if readiness.default_environment_valid is none %}None configured{% else %}{{ 'Available' if readiness.default_environment_valid else 'Unavailable' }}{% endif %}</dd>
+                <dt>Local requests</dt><dd>{{ 'Available' if readiness.local_requests_available else 'Unavailable' }}</dd>
+                <dt>Live submission</dt><dd>{{ 'Available' if readiness.provider_analysis_available else 'Unavailable' }}</dd>
+                {% set registration = readiness.processor_registration %}
+                <dt>Processor implementation</dt>
+                <dd>JoeSandbox processor available.
+                    {% if registration == 'missing' and not readiness.reviewed_submission_present %}Deploy a reviewed JoeSandbox submission operation to enable live analysis.
+                    {% elif registration == 'missing' %}The submission operation was not registered. Check the saved configuration and service journal.
+                    {% elif registration == 'invalid' %}The registration is invalid. Correct it in the deployed code.{% endif %}</dd>
+                <dt>Processor registration</dt><dd>{{ 'Registered' if readiness.submission_provider_registered else 'Missing' }}</dd>
+                <dt>Processor context</dt>
+                <dd>{% if not readiness.processor_context_available %}Unavailable. Check the approved endpoint, saved credential, and SQLite deployment.
+                    {% elif readiness.submission_provider_approved %}Approved for the current endpoint and credential.
+                    {% else %}Current endpoint and credential available for approval.{% endif %}</dd>
+                <dt>Processor approval</dt>
+                <dd>{% if readiness.submission_provider_approved %}Approved
+                    {% elif registration == 'unapproved' %}Processor declined the current configuration.
+                    {% elif registration == 'approval_error' %}Approval check failed. Check the service journal.
+                    {% else %}Unverified{% endif %}</dd>
+                <dt>Status retrieval</dt><dd>{{ 'Available for linked analyses' if readiness.status_retrieval_available else 'Unavailable' }}</dd>
+                <dt>Report reference retrieval</dt><dd>{{ 'Available for linked analyses' if readiness.report_reference_retrieval_available else 'Unavailable' }}</dd>
+                <dt>Anonymous requests</dt><dd>{{ 'Available with a private File Details Link, subject to limits' if readiness.anonymous_requests_available else 'Unavailable' }}</dd>
+                <dt>Last verified saved connection (UTC)</dt><dd>{{ readiness.last_verified_connection_at.strftime('%Y-%m-%d %H:%M:%S') if readiness.last_verified_connection_at else 'No verified result for this configuration' }}</dd>
+            </dl>
+            {% endif %}
             {% if feature.definition.can_test %}
             <section aria-labelledby="{{ feature.definition.id }}-connection-heading">
                 <h3 id="{{ feature.definition.id }}-connection-heading">Connection Status</h3>
@@ -34,10 +66,12 @@
                     {% if feature.last_probe %}{{ feature.last_probe.message }} · {{ feature.last_probe.checked_at }}
                     {% else %}API connectivity has not been tested in this session.{% endif %}
                 </p>
+                {% if feature.definition.id == "virustotal" %}
                 <p class="form-note">
                     {% if feature.download_verified %}File download capability verified by a completed acquisition using the saved key.
                     {% else %}File download capability has not been verified for the effective API key.{% endif %}
                 </p>
+                {% endif %}
                 <button type="button" class="button-secondary" data-feature-test-url="/account/features/{{ feature.definition.id }}/test">Test Connection</button>
             </section>
             {% endif %}

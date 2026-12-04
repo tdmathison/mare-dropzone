@@ -9,7 +9,7 @@
     <p class="lead">Manage the password for <strong>{{ current_user.username }}</strong>.</p>
 </section>
 
-{% if is_administrator and not forced %}
+{% if can_manage_features and not forced %}
 {% set settings_category = 'general' %}
 {% include "components/settings_tabs.html" %}
 {% endif %}

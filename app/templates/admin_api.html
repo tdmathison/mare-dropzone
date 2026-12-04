@@ -27,7 +27,7 @@
 
             <div class="field-label">SCOPES</div>
             <div class="scope-grid">
-            {% for scope, description in api_scopes.items() if scope != 'files:acquire' or 'acquire' in current_permissions %}
+            {% for scope, description in api_scopes.items() if (scope != 'files:acquire' or 'acquire' in current_permissions) and (scope != 'sandbox:read' or 'sandbox_view' in current_permissions) and (scope != 'sandbox:reports' or 'sandbox_reports' in current_permissions) and (scope != 'sandbox:request' or ('sandbox_request' in current_permissions and 'files' in current_permissions)) %}
                 <label class="scope-option">
                     <input type="checkbox" name="scopes" value="{{ scope }}">
                     <span><strong>{{ scope }}</strong><small>{{ description }}</small></span>
@@ -98,5 +98,21 @@ python scripts/dz.py paste notes.txt --syntax text</pre>
     {% else %}
         <div class="empty-state">No API tokens have been created.</div>
     {% endif %}
+</section>
+<section class="panel panel-spaced">
+    <div class="panel-title">SANDBOX API</div>
+    <p><code>GET /api/v1/sandbox/providers</code> and <code>GET /api/v1/sandbox/providers/{id}/environments</code>
+        require <code>sandbox:read</code>. The provider response shows the discovery timestamp, default environment,
+        and separate readiness checks for local requests and live submission.</p>
+    <p><code>POST /api/v1/sandbox/analyses</code> persists an authorized request with <code>sandbox:request</code>,
+        <code>files:read</code>, and an <code>Idempotency-Key</code> header. Reuse the same key and body to retrieve the original request after a lost response.
+        HTTP 201 confirms persistence. Check <code>external_submission</code> for provider linkage.</p>
+    <p><code>GET /api/v1/sandbox/analyses</code>, <code>GET /api/v1/sandbox/analyses/{id}</code>,
+        and <code>GET /api/v1/files/{identifier}/analyses</code> also require <code>files:read</code>.
+        Use <code>sandbox:reports</code> to include validated report references.</p>
+    <p><code>POST /api/v1/sandbox/analyses/{id}/refresh</code> uses an approved read-only reader and requires
+        <code>sandbox:read</code> and <code>files:read</code>. Check <code>processing_state</code>,
+        <code>last_synced_at</code>, and <code>report_state</code> to distinguish request processing,
+        status synchronization, and report availability.</p>
 </section>
 {% endblock %}

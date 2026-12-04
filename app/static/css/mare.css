@@ -869,3 +869,27 @@ footer {
 .credential-configured {
     color: var(--ok);
 }
+
+.sandbox-request {
+    width: min(540px, calc(100% - 32px));
+    max-height: calc(100dvh - 32px);
+    color: var(--text);
+    overflow: auto;
+}
+
+.sandbox-request::backdrop {
+    background: rgb(0 0 0 / 65%);
+}
+
+.file-table .sandbox-action-cell {
+    width: 1%;
+    vertical-align: middle;
+}
+
+.file-table .sandbox-action {
+    margin: 0;
+    min-width: max-content;
+    padding: 5px 10px;
+    white-space: nowrap;
+    vertical-align: middle;
+}

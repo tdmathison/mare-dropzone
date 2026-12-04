@@ -1,19 +1,23 @@
 {% extends "base.html" %}
+{% from "components/sandbox_request.html" import action %}
+{% from "components/sandbox_analyses.html" import table %}
 
-{% block title %}Upload Complete // {{ app_name }}{% endblock %}
+{% block title %}{{ "File Details" if private_details_page else "Upload Complete" }} // {{ app_name }}{% endblock %}
 
 {% block content %}
 <section class="hero compact">
-    <p class="eyebrow">INGEST COMPLETE</p>
-    <h1>Sample received.</h1>
+    {% if private_details_page %}<h1>File Details</h1>
+    {% else %}<p class="eyebrow">INGEST COMPLETE</p><h1>Sample received.</h1>{% endif %}
 </section>
 
 <section class="panel">
     <div class="panel-title">SAMPLE METADATA</div>
 
     <dl class="metadata">
+        {% if not private_details_page %}
         <dt>Source</dt>
         <dd>{% if acquisition %}VirusTotal{% else %}Local Upload{% endif %}</dd>
+        {% endif %}
 
         {% if acquisition %}
         <dt>Requested hash</dt>
@@ -23,6 +27,9 @@
         <dd>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</dd>
         {% endif %}
 
+        {% if not acquisition %}
+        <dt>Stored (UTC)</dt><dd>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
+        {% endif %}
         <dt>Filename</dt>
         <dd>{{ file.original_filename }}</dd>
 
@@ -51,8 +58,41 @@
             <a id="download-url" class="hash link-copy-value" href="{{ download_url }}">{{ download_url }}</a>
             <button class="copy-button" type="button" data-copy-target="download-url">COPY</button>
         </dd>
+        {% if file_details_link %}
+        <dt>File Details Link</dt>
+        <dd>
+            <div class="link-copy-row">
+                <a id="file-details-url" class="hash link-copy-value" href="{{ file_details_link }}">{{ file_details_link }}</a>
+                <button class="copy-button" type="button" data-copy-target="file-details-url">COPY</button>
+            </div>
+            <p class="form-note">Save this private link to return to your file details and associated sandbox analysis results.</p>
+        </dd>
+        {% endif %}
     </dl>
 
     <a class="button-secondary" href="/">UPLOAD ANOTHER</a>
 </section>
+{% if sandbox_file_analyses or sandbox_request_catalog or sandbox_notice %}
+<section class="panel panel-spaced">
+    <h2>Sandbox Analysis</h2>
+    {% if private_sandbox %}
+    <p>JoeSandbox. Report references may require a separate JoeSandbox login.</p>
+    {% if private_details_page %}<a class="button-secondary" href="{{ request.url.path }}">Refresh status</a>{% endif %}
+    {% endif %}
+    {% if sandbox_notice %}<p role="status">{{ sandbox_notice }}</p>{% endif %}
+    {% if sandbox_request_catalog %}
+        {% if sandbox_default_warning %}<p role="status">The default environment is unavailable. Choose an available environment.</p>{% endif %}
+        {{ action(file, 'Submit to JoeSandbox', prominent=true) }}
+        <p class="form-note">Creates a local analysis request. Live JoeSandbox submission is unavailable.</p>
+    {% endif %}
+    {% if sandbox_file_analyses %}
+    {{ table(sandbox_file_analyses['items'], csrf_token=csrf_token) }}
+    {% if private_details_page %}
+        {% if private_history_previous %}<a class="button-secondary" href="{{ private_history_previous }}">Previous</a>{% endif %}
+        {% if private_history_next %}<a class="button-secondary" href="{{ private_history_next }}">Next</a>{% endif %}
+    {% endif %}
+    {% if not private_sandbox and sandbox_file_analyses.total > sandbox_file_analyses.limit %}<a href="/sandbox">View all sandbox analyses</a>{% endif %}
+    {% endif %}
+</section>
+{% endif %}
 {% endblock %}

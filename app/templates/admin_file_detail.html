@@ -1,4 +1,6 @@
 {% extends "base.html" %}
+{% from "components/sandbox_request.html" import action %}
+{% from "components/sandbox_analyses.html" import table %}
 
 {% block title %}{{ file.original_filename }} // {{ app_name }}{% endblock %}
 
@@ -63,6 +65,12 @@
         <a class="button-secondary" href="/admin/files/{{ file.id }}/download">DOWNLOAD</a>
         {% endif %}
 
+        {% if private_share and not private_share.revoked %}
+        <form class="inline-form" action="/admin/files/{{ file.id }}/private-link/revoke" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="button-secondary" type="submit">Revoke File Details Link</button>
+        </form>
+        {% endif %}
         <form
             class="inline-form"
             action="/admin/files/{{ file.id }}/delete"
@@ -74,4 +82,15 @@
         </form>
     </div>
 </section>
+{% if sandbox_file_analyses or sandbox_request_catalog or sandbox_notice %}
+<section class="panel panel-spaced">
+    <h2>Sandbox Analysis</h2>
+    {% if sandbox_notice %}<p class="form-note">{{ sandbox_notice }}</p>{% endif %}
+    {% if sandbox_request_catalog %}{{ action(file) }}{% endif %}
+    {% if sandbox_file_analyses %}
+    {{ table(sandbox_file_analyses['items'], csrf_token=csrf_token) }}
+    {% if sandbox_file_analyses.total > sandbox_file_analyses.limit %}<a href="/sandbox">View all sandbox analyses</a>{% endif %}
+    {% endif %}
+</section>
+{% endif %}
 {% endblock %}

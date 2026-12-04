@@ -46,6 +46,7 @@
         {% if 'api' in current_permissions %}{{ nav_link('/admin/api', 'API') }}{% endif %}
         {% if 'users' in current_permissions %}{{ nav_link('/admin/users', 'USERS') }}{% endif %}
         {% if 'roles' in current_permissions %}{{ nav_link('/admin/roles', 'ROLES') }}{% endif %}
+        {% if show_sandbox %}{{ nav_link('/sandbox', 'SANDBOX') }}{% endif %}
         {{ nav_link('/account', 'SETTINGS') }}
     </nav>
     {% endif %}
@@ -55,5 +56,9 @@
     </main>
 
     <footer>MARE DropZone // Secure File Transfer</footer>
+{% if sandbox_request_catalog %}
+    {% from "components/sandbox_request.html" import dialog %}
+    {{ dialog(sandbox_request_catalog, csrf_token, sandbox_request_return|default("")) }}
+{% endif %}
 </body>
 </html>

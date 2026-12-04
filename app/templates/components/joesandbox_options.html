@@ -1,0 +1,38 @@
+<label class="field-label" for="joe-endpoint">API endpoint</label>
+<input class="text-input" id="joe-endpoint" name="endpoint" type="url" value="{{ feature.options.endpoint }}" required>
+<label class="field-label" for="joe-key">API key</label>
+<input class="text-input" id="joe-key" name="credential" type="password" autocomplete="new-password" maxlength="512" aria-describedby="joe-key-status">
+<p class="form-note" id="joe-key-status">
+    {% if feature.credential_error %}{{ feature.credential_error }}
+    {% elif feature.credential_unavailable %}Credential storage unavailable.
+    {% elif feature.configured %}Configured. Leave blank to retain the saved key.
+    {% else %}Not Configured. Set the deployment encryption key before saving an API key.{% endif %}
+</p>
+<label class="toggle-row"><input type="checkbox" name="remove_credential"> Remove credential</label>
+<label class="field-label" for="joe-platform">Default analysis environment</label>
+{% set available = feature.environments|rejectattr('available', 'sameas', false)|list %}
+<select class="text-input" id="joe-platform" name="default_platform" data-joe-environments
+        {% if feature.catalog_state != 'fresh' %}disabled{% endif %}>
+    <option value="">No default</option>
+    {% if feature.options.default_platform and feature.options.default_platform not in (available|map(attribute='id')|list) %}
+    <option selected value="{{ feature.options.default_platform }}">{{ feature.options.default_platform }} (unavailable)</option>
+    {% endif %}
+    {% for environment in available %}
+    <option value="{{ environment.id }}" {% if feature.options.default_platform == environment.id %}selected{% endif %}>{{ environment.name }} ({{ environment.id }})</option>
+    {% endfor %}
+</select>
+<p role="status" class="form-note" data-joe-catalog-status>
+    {% if feature.catalog_state == 'fresh' %}{{ available|length }} available environments.
+    {% elif feature.catalog_state == 'stale' %}Environment discovery is stale. Test Connection again.
+    {% elif feature.catalog_state == 'unavailable' %}Environment discovery is unavailable.
+    {% else %}Test Connection to discover environments for this endpoint and key.{% endif %}
+    {% if feature.options.default_platform and feature.options.default_platform not in (available|map(attribute='id')|list) %}
+    The saved default is unavailable in the current catalog.
+    {% endif %}
+</p>
+
+<label class="toggle-row">
+    <input type="checkbox" name="allow_anonymous_analysis" {% if feature.options.allow_anonymous_analysis %}checked{% endif %}>
+    Allow anonymous sandbox analysis
+</label>
+<p class="form-note">Enable only for approved networks and authorized local analysis requests.</p>

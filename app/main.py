@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -24,6 +25,8 @@ from .features import (
     FeatureState,
     feature_state,
     candidate_credential,
+    CREDENTIAL_ERRORS,
+    CredentialError,
     remove_credential,
     settings_row,
     write_credential,
@@ -31,7 +34,7 @@ from .features import (
 from .ingestion import get_application_settings, register_upload
 from .config import settings
 from .database import Base, SessionLocal, engine
-from .models import AcquisitionJob, AcquisitionTokenOwner, ApiToken, ApplicationSettings, AuditEvent, Paste, Role, StoredFile, User, utcnow
+from .models import AcquisitionJob, AcquisitionTokenOwner, ApiToken, ApplicationSettings, AuditEvent, Paste, PrivateFileShare, Role, SandboxAnalysis, StoredFile, User, utcnow
 from .middleware import SecurityHeadersMiddleware
 from .access import default_landing_path, get_permissions, get_role, has_feature, require_feature
 from .rbac import (
@@ -52,6 +55,15 @@ from .security import (
     validate_csrf,
     verify_password,
 )
+from .private_files import PRIVATE_HEADERS, authorized_share, private_link, redeem_share, share_for_upload
+from .sandbox import (
+    STATUS, AnalysisConfirmation, AnalysisPage, AnalysisResponse, ProviderCatalog, ProviderDescription,
+    analysis_dict, analysis_query, paged_analyses, provider_catalog, sandbox_enabled,
+)
+from .sandbox_provider import JOE, PROVIDERS, Environment, JoeOptions, ProviderError
+from .sandbox_processing import registered_sandbox_processors, sandbox_worker
+from .sandbox_refresh import refresh_analysis
+from .sandbox_requests import AnalysisRequest, SandboxDuplicateError, catalog_context, create_request, get_catalog, migrate_sandbox_status, provider_readiness, READINESS_ERRORS, store_catalog
 from .storage import UploadTooLarge, download_filename, resolve_storage_file, save_upload
 from .version import __version__
 from .virustotal import ERRORS as ACQUISITION_ERRORS, AcquisitionError, normalize_hash, test_connection
@@ -98,13 +110,14 @@ async def lifespan(app: FastAPI):
         db_path = Path(settings.database_url.removeprefix("sqlite:///"))
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
+    migrate_sandbox_status(engine)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         ensure_default_roles(db)
         if db.get(ApplicationSettings, 1) is None:
             db.add(ApplicationSettings(id=1, protect_uploads=True, archive_password="infected"))
             db.commit()
-    async with acquisition_workers():
+    async with registered_sandbox_processors(), acquisition_workers(), sandbox_worker():
         yield
 
 
@@ -176,11 +189,18 @@ def active_navigation(request: Request) -> str:
 def template_context(request: Request, db: Session, **kwargs):
     current_user = session_user(request, db)
     current_role = get_role(db, current_user)
+    permissions = get_permissions(db, current_user)
+    sandbox_context = sandbox_action_context(db, current_user) if kwargs.pop("sandbox_request_controls", False) else {}
     return {
         "app_name": settings.app_name,
         "current_user": current_user,
         "current_role": current_role,
-        "current_permissions": get_permissions(db, current_user),
+        "current_permissions": permissions,
+        **sandbox_context,
+        "show_sandbox": bool(current_user and not current_user.must_change_password
+                             and {"files", "sandbox_view"} <= permissions and sandbox_enabled(db)),
+        "can_manage_features": bool(current_user and not current_user.must_change_password
+                                    and "sandbox_manage" in permissions),
         "active_navigation": active_navigation(request),
         "csrf_token": get_csrf_token(request),
         **kwargs,
@@ -301,14 +321,104 @@ async def web_upload(
 
 
 def upload_result(request: Request, db: Session, record: StoredFile, acquisition: AcquisitionJob | None = None):
+    user = session_user(request, db)
+    share = share_for_upload(db, request, record.id, user.username if user else None)
     return templates.TemplateResponse(
         request=request,
         name="upload_complete.html",
         context=template_context(
-            request, db, file=record, acquisition=acquisition,
+            request, db, file=record, acquisition=acquisition, sandbox_request_controls=user is not None,
+            **(file_sandbox_context(db, user, record.id) if user else private_sandbox_context(db, request, record.id)),
             download_url=request.url_for("download_file", token=record.download_token),
+            file_details_link=private_link(request, share) if not share.revoked else None,
         ),
-        headers={"Cache-Control": "no-store"},
+        headers=PRIVATE_HEADERS,
+    )
+
+
+def sandbox_action_context(db: Session, user: User | None, *, file_granted: bool = False) -> dict:
+    state = feature_state(db, JOE)
+    if not state.enabled:
+        return {}
+    permissions = get_permissions(db, user)
+    if user and (user.must_change_password or not {"files", "sandbox_request"} <= permissions):
+        return {"sandbox_notice": "Your account does not have permission to request sandbox analysis."}
+    if user is None:
+        if not file_granted:
+            return {}
+        if not state.options.allow_anonymous_analysis:
+            return {"sandbox_notice": "Anonymous sandbox analysis requests are disabled."}
+    if not settings.sandbox_requests_allowed:
+        return {"sandbox_notice": "Sandbox analysis requests are disabled by deployment policy."}
+
+    readiness, available = provider_readiness(db, JOE, state)
+    if readiness != "ready":
+        return {"sandbox_notice": READINESS_ERRORS[readiness] if "sandbox_manage" in permissions
+                else "JoeSandbox analysis is currently unavailable."}
+    return {
+        "sandbox_request_catalog": jsonable_encoder([item for item in provider_catalog(db) if item["id"] == JOE]),
+        "sandbox_default_warning": bool(state.options.default_platform
+                                        and not any(item.id == state.options.default_platform for item in available)),
+    }
+
+
+def private_sandbox_context(db: Session, request: Request, file_id: str, page: int = 1) -> dict:
+    user = session_user(request, db)
+    permissions = get_permissions(db, user)
+    full_history = user is not None and not user.must_change_password and {"files", "sandbox_view"} <= permissions
+    query = analysis_query(file_id=file_id)
+    if not full_history:
+        query = query.where(SandboxAnalysis.requester_type == "anonymous")
+    history = paged_analyses(
+        db, query, reports=not full_history or "sandbox_reports" in permissions, offset=(page - 1) * 25,
+    )
+    action = sandbox_action_context(db, user, file_granted=bool(authorized_share(db, request, file_id)))
+    return {
+        "private_sandbox": True,
+        "sandbox_file_analyses": history if history["total"] or action.get("sandbox_request_catalog") else None,
+        **action,
+        "sandbox_request_return": request.url_for("private_file_details", file_id=file_id).path,
+        "private_history_previous": request.url.include_query_params(page=page - 1) if page > 1 else None,
+        "private_history_next": request.url.include_query_params(page=page + 1) if page * 25 < history["total"] else None,
+    }
+
+
+@app.get("/file-details", response_class=HTMLResponse)
+def private_file_entry(request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(
+        request=request, name="private_file_entry.html", headers=PRIVATE_HEADERS,
+        context=template_context(request, db),
+    )
+
+
+@app.post("/file-details/redeem")
+async def private_file_redeem(request: Request, db: Session = Depends(get_db)):
+    async with request.form() as form:
+        validate_csrf(request, form.get("csrf_token"))
+        token = form.get("token")
+        share = redeem_share(db, request, token) if isinstance(token, str) and len(token) == 101 else None
+    if share is None:
+        raise HTTPException(404, detail="This private details link is invalid or revoked.", headers=PRIVATE_HEADERS)
+    return JSONResponse(
+        {"path": request.url_for("private_file_details", file_id=share.file_id).path}, headers=PRIVATE_HEADERS,
+    )
+
+
+@app.get("/file-details/{file_id}", response_class=HTMLResponse)
+def private_file_details(file_id: str, request: Request, page: int = Query(1, ge=1, le=100000),
+                         db: Session = Depends(get_db)):
+    share = authorized_share(db, request, file_id)
+    record = db.get(StoredFile, file_id) if share else None
+    if record is None:
+        raise HTTPException(404, detail="This private file is unavailable.", headers=PRIVATE_HEADERS)
+    return templates.TemplateResponse(
+        request=request, name="upload_complete.html", headers=PRIVATE_HEADERS,
+        context=template_context(
+            request, db, file=record, private_details_page=True,
+            **private_sandbox_context(db, request, file_id, page),
+            download_url=request.url_for("download_file", token=record.download_token),
+            file_details_link=private_link(request, share),
+        ),
     )
 
 
@@ -624,11 +734,13 @@ def account_settings(
     )
 
 
-def feature_administrator(request: Request, db: Session) -> User:
+def feature_administrator(request: Request, db: Session, feature_id: str = JOE) -> User:
     user = session_user(request, db)
     role = get_role(db, user)
     if user is None:
         raise HTTPException(status_code=401, detail="Authentication required.")
+    if feature_id == JOE:
+        return require_feature(db, user, "sandbox_manage")
     if user.must_change_password or not role or role.name != ADMINISTRATOR_ROLE:
         raise HTTPException(status_code=403, detail="Administrator access required.")
     return user
@@ -636,18 +748,34 @@ def feature_administrator(request: Request, db: Session) -> User:
 
 def render_features(request: Request, db: Session, *, error: str | None = None, status: int = 200):
     features = []
+    readiness = {
+        item["id"]: item["readiness"]
+        for item in provider_catalog(db, include_disabled=True, processor_diagnostics=True)
+    }
+    user = session_user(request, db)
+    role = get_role(db, user)
     for definition in MANAGED_FEATURES.values():
+        if definition.id == VIRUSTOTAL and (not role or role.name != ADMINISTRATOR_ROLE):
+            continue
         state = feature_state(db, definition.id)
+        catalog_state, environments, _, _ = (
+            get_catalog(db, definition.id, state.options, state.credential)
+            if definition.id in PROVIDERS else (None, (), None, False)
+        )
         features.append({
+            "catalog_state": catalog_state,
+            "environments": environments,
             "definition": definition,
+            "provider_readiness": readiness.get(definition.id),
             "enabled": state.enabled,
             "availability": state.availability,
             "options": state.options,
             "configured": state.configured,
             "credential_source": state.credential_source,
             "credential_unavailable": state.credential_unavailable,
+            "credential_error": CREDENTIAL_ERRORS.get(state.credential_error),
             "download_verified": state.credential_source == "managed" and state.connection_result == "download_verified",
-            "last_probe": request.session.get("feature_probe_result") if definition.id == VIRUSTOTAL else None,
+            "last_probe": request.session.get("feature_probe_result" if definition.id == VIRUSTOTAL else "joe_probe_result"),
         })
     return templates.TemplateResponse(
         request=request, name="feature_settings.html", status_code=status,
@@ -674,9 +802,9 @@ def add_feature_audit(db: Session, request: Request, actor: str, feature_id: str
 
 @app.post("/account/features/{feature_id}")
 async def save_feature(feature_id: str, request: Request, db: Session = Depends(get_db)):
-    actor = feature_administrator(request, db)
     if feature_id not in MANAGED_FEATURES:
         raise HTTPException(status_code=404, detail="Feature not found.")
+    actor = feature_administrator(request, db, feature_id)
     async with request.form() as form:
         validate_csrf(request, form.get("csrf_token"))
         enabled = form.get("enabled") == "on"
@@ -697,16 +825,28 @@ async def save_feature(feature_id: str, request: Request, db: Session = Depends(
 
     try:
         updated = type(options).model_validate(values)
+        if feature_id in PROVIDERS and (enabled or updated.endpoint != options.endpoint):
+            PROVIDERS[feature_id].validate_configuration(updated)
+    except ProviderError as error:
+        return render_features(request, db, error=str(error), status=400)
     except ValidationError:
-        return render_features(request, db, error="Enter acquisition limits within the displayed ranges.", status=400)
+        return render_features(request, db, error="Enter valid feature settings and limits.", status=400)
     if credential and remove:
         return render_features(request, db, error="Enter a valid API key or select removal.", status=400)
+
+    if feature_id in PROVIDERS and updated.default_platform and updated.default_platform != options.default_platform:
+        effective_key = candidate_credential(credential) if credential else state.credential
+        catalog_state, environments, _, _ = get_catalog(db, feature_id, updated, effective_key)
+        if catalog_state != "fresh" or not any(
+            item.id == updated.default_platform and item.available is not False for item in environments
+        ):
+            return render_features(request, db, error="Test the endpoint and API key, then select a discovered environment.", status=400)
 
     row = settings_row(db, feature_id, enabled, updated)
     old_ref = row.credential_ref
     try:
         if credential:
-            row.credential_ref = write_credential(credential)
+            row.credential_ref = write_credential(credential, state.definition, previously_encrypted=state.credential_encrypted)
             event = "CREDENTIAL_REPLACED" if state.configured else "CREDENTIAL_CONFIGURED"
             add_feature_audit(db, request, actor.username, feature_id, event, "saved")
         elif remove:
@@ -726,12 +866,15 @@ async def save_feature(feature_id: str, request: Request, db: Session = Depends(
             row.connection_checked_at = None
         add_feature_audit(db, request, actor.username, feature_id, "CONFIGURATION_CHANGED", "saved")
         db.commit()
+    except CredentialError as error:
+        db.rollback()
+        return render_features(request, db, error=str(error), status=400)
     except Exception:
         db.rollback()
         # A failed save leaves any unreferenced file for startup cleanup.
         return render_features(request, db, error="DropZone could not save the feature settings.", status=500)
     if credential or remove:
-        request.session.pop("feature_probe_result", None)
+        request.session.pop("feature_probe_result" if feature_id == VIRUSTOTAL else "joe_probe_result", None)
     if old_ref != row.credential_ref:
         try:
             remove_credential(old_ref)
@@ -743,7 +886,7 @@ async def save_feature(feature_id: str, request: Request, db: Session = Depends(
 
 @app.post("/account/features/virustotal/test")
 async def test_virustotal_connection(request: Request, db: Session = Depends(get_db)):
-    actor = feature_administrator(request, db).username
+    actor = feature_administrator(request, db, VIRUSTOTAL).username
     async with request.form() as form:
         validate_csrf(request, form.get("csrf_token"))
         try:
@@ -757,7 +900,7 @@ async def test_virustotal_connection(request: Request, db: Session = Depends(get
     db.rollback()
     if candidate.get_secret_value():
         source = "candidate"
-        state = replace(state, credential=candidate, credential_unavailable=False)
+        state = replace(state, credential=candidate, credential_unavailable=False, credential_error=None)
     else:
         source = {"managed": "saved", "environment": "environment"}.get(state.credential_source, "none")
     result = "ok"
@@ -780,6 +923,279 @@ async def test_virustotal_connection(request: Request, db: Session = Depends(get
     db.commit()
     request.session["feature_probe_result"] = probe
     return JSONResponse(probe, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/account/features/joesandbox/test")
+async def test_joe_connection(request: Request, db: Session = Depends(get_db)):
+    actor = feature_administrator(request, db, JOE).username
+    state = feature_state(db, JOE)
+    result = {"code": "ok"}
+    discovery = None
+    async with request.form() as form:
+        validate_csrf(request, form.get("csrf_token"))
+        try:
+            candidate = candidate_credential(form.get("credential", ""))
+            options = JoeOptions.model_validate({
+                "endpoint": form.get("endpoint", state.options.endpoint),
+                "default_platform": form.get("default_platform", state.options.default_platform),
+            })
+        except ValueError:
+            return JSONResponse({"code": "invalid_settings", "message": "Enter a valid endpoint, system ID and key."},
+                                status_code=422, headers={"Cache-Control": "no-store"})
+    db.rollback()
+    using_saved_key = not candidate.get_secret_value() and options.endpoint == state.options.endpoint
+    credential = candidate if candidate.get_secret_value() else state.credential
+    context = None
+    try:
+        if state.credential_unavailable and not candidate.get_secret_value():
+            raise ProviderError(
+                state.credential_error or "credential_unavailable",
+                CREDENTIAL_ERRORS.get(state.credential_error, "Cannot read the saved API key."),
+            )
+        if options.endpoint != state.options.endpoint and not candidate.get_secret_value():
+            raise ProviderError("candidate_required", "Enter an API key to test a different endpoint.")
+        context = catalog_context(JOE, options.endpoint, credential) if credential.get_secret_value() else None
+        discovery = await PROVIDERS[JOE].discover(options, credential)
+        if discovery.environments is None:
+            result["code"] = "discovery_unavailable"
+            message = "Authentication verified. This account or endpoint does not expose system discovery."
+        elif not discovery.environments:
+            message = "Connection successful. JoeSandbox returned an empty system catalog."
+        else:
+            count = len(discovery.environments)
+            system_label = "system" if count == 1 else "systems"
+            message = f"Connection successful. Discovered {count} analysis {system_label}."
+        if discovery.environments is not None and options.default_platform and not any(
+            item.id == options.default_platform and item.available is not False for item in discovery.environments
+        ):
+            message += " The selected default is unavailable."
+    except ProviderError as error:
+        result["code"] = error.code
+        message = str(error)
+    if context is not None:
+        store_catalog(db, context, JOE, discovery, result["code"])
+        add_feature_audit(db, request, actor, JOE, "ENVIRONMENT_DISCOVERY", result["code"])
+    result["environments"] = (
+        [item.model_dump() for item in discovery.environments] if discovery and discovery.environments is not None else None
+    )
+    result["message"] = message
+    result["credential_source"] = "saved" if using_saved_key and state.configured else (
+        "entered" if candidate.get_secret_value() else None
+    )
+    result["checked_at"] = utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+    add_feature_audit(db, request, actor, JOE, "CONNECTION_TEST", result["code"])
+    db.commit()
+    request.session["joe_probe_result"] = {
+        "message": message,
+        "checked_at": result["checked_at"],
+    }
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+def file_sandbox_context(db: Session, user: User | None, file_id: str) -> dict:
+    if not user or user.must_change_password:
+        return {}
+    permissions = get_permissions(db, user)
+    if not {"files", "sandbox_view"} <= permissions:
+        return {}
+    history = paged_analyses(db, analysis_query(file_id=file_id), reports="sandbox_reports" in permissions)
+    return {"sandbox_file_analyses": history} if history["total"] or sandbox_enabled(db) else {}
+
+
+@app.get("/sandbox", response_class=HTMLResponse)
+def sandbox_dashboard(
+    request: Request, q: str = Query("", max_length=128), provider: str = "",
+    platform: str = Query("", max_length=128), status: str = "", page: int = Query(1, ge=1, le=100000),
+    oldest_first: bool = False, db: Session = Depends(get_db),
+):
+    user = require_feature(db, session_user(request, db), "sandbox_view")
+    require_feature(db, user, "files")
+    filters = {"q": q, "provider": provider, "platform": platform, "status": status}
+    counts = dict(db.execute(select(SandboxAnalysis.status, func.count()).group_by(SandboxAnalysis.status)).all())
+    result = paged_analyses(db, analysis_query(**filters), reports=has_feature(db, user, "sandbox_reports"),
+                            offset=(page - 1) * 25, oldest_first=oldest_first)
+    return templates.TemplateResponse(
+        request=request, name="sandbox.html", headers={"Cache-Control": "no-store"},
+        context=template_context(
+            request, db, result=result, counts=counts, statuses=STATUS, providers=PROVIDERS.values(),
+            filters=filters, oldest_first=oldest_first, page_number=page,
+            previous=request.url.include_query_params(page=page - 1) if page > 1 else None,
+            following=request.url.include_query_params(page=page + 1) if page * 25 < result["total"] and page < 100000 else None,
+        ),
+    )
+
+
+def sandbox_token(db: Session, authorization: str | None, *, file_access: bool = True) -> ApiToken:
+    token = require_api_scope(db, authorization, "sandbox:read")
+    if file_access and "files:read" not in token.scope_set:
+        raise HTTPException(status_code=403, detail="Token does not have required scope: files:read")
+    return token
+
+
+@app.get("/api/v1/sandbox/providers", response_model=ProviderCatalog)
+def api_sandbox_providers(include_disabled: bool = False, authorization: str | None = Header(None),
+                          db: Session = Depends(get_db)):
+    sandbox_token(db, authorization, file_access=False)
+    return {"items": provider_catalog(db, include_disabled=include_disabled)}
+
+
+@app.get("/api/v1/sandbox/providers/{provider_id}/environments", response_model=ProviderDescription)
+def api_sandbox_environments(provider_id: str, authorization: str | None = Header(None),
+                             db: Session = Depends(get_db)):
+    sandbox_token(db, authorization, file_access=False)
+    for provider in provider_catalog(db):
+        if provider["id"] == provider_id:
+            return provider
+    raise HTTPException(404, detail="Enabled sandbox provider not found.")
+
+
+@app.post("/api/v1/sandbox/analyses", status_code=201, response_model=AnalysisConfirmation)
+def api_request_sandbox(
+    data: AnalysisRequest, request: Request, response: Response, idempotency_key: str = Header(...), authorization: str | None = Header(None),
+    db: Session = Depends(get_db),
+):
+    token = require_api_scope(db, authorization, "sandbox:request")
+    if "files:read" not in token.scope_set:
+        raise HTTPException(403, detail="Token does not have required scope: files:read")
+    record = create_authenticated_sandbox_request(
+        db, request, data, f"token:{token.id}", token.label, "api", idempotency_key,
+    )
+    location = request.url_for("api_sandbox_analysis", analysis_id=record.id).path
+    response.headers["Location"] = location
+    response.headers["Cache-Control"] = "no-store"
+    return confirmed_analysis(db, record, location)
+
+
+def create_authenticated_sandbox_request(db, request, data, principal, name, source, key):
+    try:
+        return create_request(db, data, principal, name, source, key)
+    except HTTPException as error:
+        db.rollback()
+        event = "SANDBOX_REQUEST_CONFLICT" if isinstance(error, SandboxDuplicateError) else "SANDBOX_REQUEST_DENIED"
+        record_event(db, request, event, username=name, detail=f"origin={source} http_status={error.status_code}")
+        raise
+
+
+def confirmed_analysis(db: Session, record: SandboxAnalysis, location: str | None) -> dict:
+    file = db.get(StoredFile, record.file_id) if record.file_id else None
+    return {
+        **analysis_dict(record, file.original_filename if file else None, reports=False),
+        "confirmation": "accepted_local", "external_submission": bool(record.provider_analysis_id), "location": location,
+    }
+
+
+@app.post("/sandbox/requests", status_code=201, response_model=AnalysisConfirmation)
+async def request_sandbox(request: Request, response: Response, db: Session = Depends(get_db)):
+    async with request.form() as form:
+        validate_csrf(request, form.get("csrf_token"))
+        try:
+            data = AnalysisRequest(
+                file_id=form.get("file_id"), provider=form.get("provider"),
+                environment_id=form.get("environment_id"), external_case_id=form.get("external_case_id", ""),
+                authorized=form.get("authorized") == "on",
+            )
+        except ValidationError:
+            raise HTTPException(422, detail="Enter a valid analysis request.") from None
+        key = form.get("idempotency_key", "")
+    key = key if isinstance(key, str) else ""
+    user = session_user(request, db)
+    if user:
+        require_feature(db, user, "sandbox_request")
+        require_feature(db, user, "files")
+        record = create_authenticated_sandbox_request(
+            db, request, data, f"user:{user.id}", user.username, "user", key,
+        )
+    else:
+        # Serialize the quota and active-file checks with local request creation.
+        if engine.dialect.name == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            share = authorized_share(db, request, data.file_id)
+            if share is None:
+                raise HTTPException(401, detail="A private file details link is required.")
+            record = create_request(
+                db, data, f"private-file:{share.file_id}", "anonymous", "anonymous", key,
+                source_ip=client_ip(request),
+            )
+        except HTTPException as error:
+            db.rollback()
+            event = "SANDBOX_ANONYMOUS_DUPLICATE" if isinstance(error, SandboxDuplicateError) else "SANDBOX_ANONYMOUS_DENIED"
+            record_event(db, request, event, detail=f"http_status={error.status_code}")
+            raise
+        db.commit()
+    destination = "admin_file_detail" if user else "private_file_details"
+    location = (
+        request.url_for(destination, file_id=record.file_id).path + f"#analysis-{record.id}"
+        if record.file_id else None
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return confirmed_analysis(db, record, location)
+
+
+@app.get("/api/v1/sandbox/analyses", response_model=AnalysisPage)
+def api_sandbox_analyses(
+    q: str = Query("", max_length=128), provider: str = "", platform: str = Query("", max_length=128),
+    status: str = "", limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0, le=2500000),
+    authorization: str | None = Header(None), db: Session = Depends(get_db),
+):
+    token = sandbox_token(db, authorization)
+    return paged_analyses(db, analysis_query(q=q, provider=provider, platform=platform, status=status),
+                          reports="sandbox:reports" in token.scope_set, limit=limit, offset=offset)
+
+
+@app.get("/api/v1/sandbox/analyses/{analysis_id}", response_model=AnalysisResponse)
+def api_sandbox_analysis(analysis_id: str, authorization: str | None = Header(None), db: Session = Depends(get_db)):
+    token = sandbox_token(db, authorization)
+    row = db.execute(analysis_query().where(SandboxAnalysis.id == analysis_id)).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Sandbox analysis not found.")
+    return analysis_dict(*row, reports="sandbox:reports" in token.scope_set)
+
+
+@app.post("/api/v1/sandbox/analyses/{analysis_id}/refresh", response_model=AnalysisResponse)
+async def api_refresh_sandbox(analysis_id: str, authorization: str | None = Header(None),
+                              db: Session = Depends(get_db)):
+    token = sandbox_token(db, authorization)
+    reports = "sandbox:reports" in token.scope_set
+    record = await refresh_analysis(db, analysis_id, reports=reports)
+    file = db.get(StoredFile, record.file_id) if record.file_id else None
+    return analysis_dict(record, file.original_filename if file else None, reports=reports)
+
+
+@app.post("/sandbox/analyses/{analysis_id}/refresh")
+async def web_refresh_sandbox(analysis_id: str, request: Request, csrf_token: str = Form(...),
+                              db: Session = Depends(get_db)):
+    validate_csrf(request, csrf_token)
+    record = db.get(SandboxAnalysis, analysis_id)
+    if record is None or record.file_id is None:
+        raise HTTPException(404, detail="Sandbox analysis not found.")
+    user = session_user(request, db)
+    if user:
+        require_feature(db, user, "files")
+        require_feature(db, user, "sandbox_view")
+    elif (
+        record.requester_type != "anonymous" or record.provider != JOE
+        or not authorized_share(db, request, record.file_id)
+        or not feature_state(db, JOE).options.allow_anonymous_analysis
+    ):
+        raise HTTPException(404, detail="Sandbox analysis not found.")
+    file_id = record.file_id
+    await refresh_analysis(db, analysis_id, reports=user is None or has_feature(db, user, "sandbox_reports"))
+    destination = "admin_file_detail" if user else "private_file_details"
+    return RedirectResponse(request.url_for(destination, file_id=file_id).path + f"#analysis-{analysis_id}", status_code=303)
+
+
+@app.get("/api/v1/files/{identifier}/analyses", response_model=AnalysisPage)
+def api_file_analyses(
+    identifier: str, limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0, le=2500000),
+    authorization: str | None = Header(None), db: Session = Depends(get_db),
+):
+    token = sandbox_token(db, authorization)
+    file = find_file(db, identifier)
+    if file is None:
+        raise HTTPException(status_code=404, detail="File not found.")
+    return paged_analyses(db, analysis_query(file_id=file.id), reports="sandbox:reports" in token.scope_set,
+                          limit=limit, offset=offset)
 
 
 @app.post("/account/password", response_class=HTMLResponse)
@@ -1243,6 +1659,7 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
             total_bytes=total_bytes,
             audit_count=audit_count,
             recent_files=recent_files,
+            sandbox_request_controls=True,
             recent_pastes=recent_pastes,
         ),
     )
@@ -1303,9 +1720,25 @@ def admin_file_detail(file_id: str, request: Request, db: Session = Depends(get_
             db,
             file=record,
             file_present=path.is_file(),
+            private_share=db.get(PrivateFileShare, record.id),
+            sandbox_request_controls=True,
+            **file_sandbox_context(db, user, record.id),
             download_url=request.url_for("download_file", token=record.download_token),
         ),
     )
+
+
+@app.post("/admin/files/{file_id}/private-link/revoke")
+def revoke_private_link(file_id: str, request: Request, csrf_token: str = Form(...), db: Session = Depends(get_db)):
+    actor = require_feature(db, session_user(request, db), "files")
+    validate_csrf(request, csrf_token)
+    share = db.get(PrivateFileShare, file_id)
+    if share is None:
+        raise HTTPException(404, detail="Private link not found.")
+    if not share.revoked:
+        share.revoked = True
+        record_event(db, request, "PRIVATE_FILE_LINK_REVOKED", username=actor.username, file_id=file_id)
+    return RedirectResponse(request.url_for("admin_file_detail", file_id=file_id), status_code=303)
 
 
 @app.get("/admin/files/{file_id}/download")
@@ -1541,6 +1974,14 @@ def admin_api_create_token(
         raise HTTPException(status_code=400, detail="Select one or more valid API scopes.")
     if "files:acquire" in clean_scopes:
         require_feature(db, user, "acquire")
+
+    for scope, permission in (("sandbox:read", "sandbox_view"), ("sandbox:reports", "sandbox_reports"),
+                              ("sandbox:request", "sandbox_request")):
+        if scope in clean_scopes:
+            require_feature(db, user, permission)
+
+    if "sandbox:request" in clean_scopes:
+        require_feature(db, user, "files")
 
     raw_token, token_hash, token_prefix = generate_api_token()
     token = ApiToken(

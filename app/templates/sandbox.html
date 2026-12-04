@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "components/sandbox_analyses.html" import table %}
+{% block title %}Sandbox // {{ app_name }}{% endblock %}
+{% block content %}
+<section class="hero compact"><h1>Sandbox</h1></section>
+<section class="panel">
+    <a class="button-secondary" href="{{ request.url }}">Refresh</a>
+    <dl class="metadata"><dt>Total</dt><dd>{{ counts.values()|sum }}</dd>
+    {% for status in statuses %}<dt>{{ status|capitalize }}</dt><dd>{{ counts.get(status, 0) }}</dd>{% endfor %}
+    </dl>
+    <form method="get" action="/sandbox" class="search-form">
+        <label>Search <input class="text-input" name="q" value="{{ filters.q }}" placeholder="File name or ID, analysis ID, or case ID"></label>
+        <label>Provider <select class="text-input" name="provider"><option value="">All providers</option>
+        {% for provider in providers %}<option value="{{ provider.id }}" {% if filters.provider == provider.id %}selected{% endif %}>{{ provider.name }}</option>{% endfor %}
+        </select></label>
+        <label>Environment ID <input class="text-input" name="platform" value="{{ filters.platform }}"></label>
+        <label>Status <select class="text-input" name="status"><option value="">All statuses</option>
+        {% for status in statuses %}<option {% if filters.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}
+        </select></label>
+        <label>Order <select class="text-input" name="oldest_first">
+            <option value="false" {% if not oldest_first %}selected{% endif %}>Newest first</option>
+            <option value="true" {% if oldest_first %}selected{% endif %}>Oldest first</option>
+        </select></label>
+        <button type="submit">Apply</button>
+    </form>
+    {{ table(result['items'], true, csrf_token) }}
+    <p>{{ result.total }} matching records</p>
+    {% if previous %}<a class="button-secondary" href="{{ previous }}">Previous</a>{% endif %}
+    {% if following %}<a class="button-secondary" href="{{ following }}">Next</a>{% endif %}
+</section>
+{% endblock %}

@@ -436,3 +436,264 @@ sudo systemctl reload nginx
 Then open **Settings → Features**, save the feature settings and run **Test
 Connection**. Verify local upload and an authorized harmless acquisition in
 the target deployment.
+
+## JoeSandbox foundation
+
+Upgrade from a tested checkout with the usual backup and `sudo
+./deploy/update.sh` procedure. Startup creates the environment catalog and idempotency receipts. On SQLite,
+the startup migration expands the Phase 1 status constraint transactionally
+to include `requested`, retaining existing analyses. Back up the SQLite
+database and credential files before the update. A file deletion
+clears the analysis record's file reference while retaining the historical record.
+
+Set a separate random 32-byte, URL-safe base64 encryption key in the
+protected service environment before saving a JoeSandbox key:
+
+```bash
+python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
+sudoedit /etc/dropzone/dropzone.env
+sudo systemctl restart dropzone
+```
+
+Store the generated value as `DROPZONE_FEATURE_ENCRYPTION_KEY`. Include the
+protected environment and the protected storage directory in coordinated
+backups. Losing or changing the encryption key requires re-entering the
+JoeSandbox API key. DropZone uses the existing feature credential directory
+and encrypts JoeSandbox keys using authenticated AES-GCM. Previously saved credentials retain their original format. New or replaced
+VirusTotal keys use the same encryption service when a valid shared key is
+configured. Legacy VirusTotal setups without a key can continue using protected
+credential files. An encrypted credential requires the original encryption key.
+Keep the existing key across upgrades. Process environment variables, including
+systemd's EnvironmentFile values, take precedence over dotenv values.
+
+1. Open **Settings → Features → JoeSandbox Integration** and enable it.
+   Use the provider's HTTPS API base ending in `/api`. The Joe Security SDK's
+   Cloud endpoint is preapproved. For another instance, add its exact HTTPS
+   API base to the comma-separated `DROPZONE_JOESANDBOX_ENDPOINTS` service
+   setting and allow the destination through the approved outbound proxy or
+   firewall. Restart after changing service settings.
+2. Enter the key. **Test Connection** can use draft values and does not save
+   them. The probe calls Joe Security's server information and system
+   discovery operations, verifies TLS, honors proxy configuration, and
+   rejects redirects. It sends no file, URL sample or case data.
+3. Choose a system from the discovered environment dropdown if a default is
+   wanted. A blank default leaves it unspecified. Save the settings. A blank key retains the
+   saved key, and **Remove credential** deletes it explicitly.
+4. Test the endpoint and credential to refresh discovery. DropZone caches
+   the results by provider, endpoint and effective credential without retaining
+   draft keys. Catalogs become stale after 24 hours. Endpoint or key changes
+   need a matching discovery. An unavailable saved default remains selected in
+   configuration and is excluded from new requests. A successful probe
+   establishes access to the tested operations and cannot establish analysis
+   or download entitlement. Disabling the feature preserves its settings and
+   records.
+
+**View sandbox analyses** plus normal **Files** access unlocks the dashboard
+and file sections. **View sandbox report references** controls the report
+column data independently. **Manage sandbox provider settings** delegates
+JoeSandbox settings without granting VirusTotal administration. **Request sandbox analyses** grants explicit local request creation with
+normal **Files** access. Set `DROPZONE_SANDBOX_REQUESTS_ALLOWED=false` in
+the service environment to disallow local requests deployment-wide. **Cancel
+sandbox analyses** remains reserved. Anonymous sessions can use file-scoped
+requests and history when authorized by a private File Details Link.
+
+The sandbox provider protocol separates credential resolution through the
+feature registry, endpoint validation, read-only capability discovery, status
+normalization, and report reference validation. The analysis table references
+providers by ID and supports multiple records per file. A record can move from
+queued to running, unknown, or a terminal state. Running can move to unknown
+or a terminal state. Unknown can move to a known state. Completed, failed,
+and cancelled are terminal. Provider completion requires an authoritative
+provider response. Requests remain local when an approved processor is
+unavailable. The in-process worker supports an approved processor if one is
+registered. Status synchronization is manual.
+
+See [the sandbox API contract](API.md#sandbox-foundation) and
+[the Joe Security API wrapper](https://github.com/joesecurity/jbxapi/blob/master/jbxapi.py).
+
+If JoeSandbox connects but fails discovery, inspect the sanitized journal:
+
+```bash
+sudo journalctl -u dropzone.service -b --no-pager | grep -F 'joesandbox operation='
+```
+
+The log distinguishes transport, HTTP, JSON, and system normalization failures.
+It records the recognized envelope fields and counts of unfamiliar fields,
+without printing response bodies or account information. A failed probe
+retains the previous successful catalog and its original timestamp. A
+successful empty discovery replaces it with an empty catalog. Settings shows
+the timestamp for the saved endpoint and credential snapshot separately from
+the latest test result in the current session. The journal also records
+accepted and replayed request IDs with their origin. Use the persisted audit
+events for processing, synchronization, and report availability outcomes.
+
+### Private File Details Links and anonymous sandbox requests
+
+After a successful web upload or acquisition, save the **File Details Link**
+separately from the **Download URL**. The details link works in a new browser
+session. Its capability travels in the URL fragment, so web server access logs
+see only the landing path. The browser redeems it in a POST with a CSRF token.
+The server checks the file-scoped grant on every visit. Private details responses
+use `no-store`, `no-referrer`, and `noindex`. Opening the link requires JavaScript.
+
+The upgrade creates the additive `private_file_shares` table at startup.
+Use the usual backup and `sudo ./deploy/update.sh` procedure. Preserve both the
+database and `DROPZONE_SESSION_SECRET` across restores and upgrades. Changing
+the session secret invalidates previously issued details links. In **Files**,
+use **Revoke File Details Link** to revoke future and already-redeemed details
+access. Deleting the file also removes its capability. Revocation leaves the
+separate, previously issued Download URL under its original authorization rules.
+
+**Allow anonymous sandbox analysis** starts off. Enable it in
+**Settings → Features → JoeSandbox** only for approved networks. This also
+requires JoeSandbox to be enabled and operational with a fresh environment
+catalog and deployment request policy enabled. Anonymous requests are limited
+to three accepted requests per client address and 20 globally per rolling hour,
+with at most one active anonymous request per file. Keep the trusted reverse
+proxy configuration and existing network restrictions in place.
+
+An authorized anonymous request creates a local record. The capability permits
+viewing anonymous analysis records associated with that file. Validated report
+references may require a separate JoeSandbox login. The global Sandbox
+dashboard and the versioned REST API retain their existing authentication.
+Existing anonymous history remains visible when the feature or anonymous
+requests are disabled.
+
+### JoeSandbox provider contract and Phase 3 upgrade
+
+The [Joe Security SDK](https://github.com/joesecurity/jbxapi/blob/master/jbxapi.py)
+uses an `apikey` form field for authenticated operations and extracts
+successful data from the `data` envelope. DropZone currently uses server
+information and system discovery. The SDK also documents server availability,
+analysis status keyed by the numeric `webid`, and report resources keyed by
+that ID and the report type. Access to a specific operation or report depends
+on the tenant's credentials, permissions, and subscription. A successful
+server probe alone does not establish those permissions.
+
+### Production upgrade and activation checks
+
+From the release checkout, use the normal production update after backing up
+SQLite, protected storage, and the service environment.
+
+```bash
+sudo systemctl stop dropzone
+backup_dir=$(sudo mktemp -d /var/backups/dropzone.XXXXXX)
+sudo tar -C / -cpf "$backup_dir/dropzone.tar" \
+  var/lib/dropzone srv/dropzone/files etc/dropzone/dropzone.env
+sudo ./deploy/update.sh
+sudo systemctl is-active dropzone
+curl -fsS https://dropzone.example.com/api/v1/health
+```
+
+Startup creates the additive `sandbox_processing_jobs`, `sandbox_status_sync`,
+and `sandbox_discovery_diagnostics` tables, along with
+`sandbox_refresh_leases` if it does not already exist. Existing records, receipts,
+encrypted settings, and private links remain readable. The worker runs inside
+the existing single-process Uvicorn lifespan and uses SQLite. No new dependency,
+service, Nginx change, or manual migration is required. Confirm the installed
+JavaScript and CSS load from the updated release before testing from the
+browser. On the production host verify the existing Nginx HTTPS routes,
+including MWS, and review the systemd journal for startup errors.
+
+For rollback, stop the service and retain a copy of the current database and
+storage. Use the previous known-good release with the coordinated pre-upgrade
+backup if the previous version cannot use the upgraded database. Restoring the
+pre-upgrade backup also rolls back writes made after it. Preserve the original
+encryption key and protected environment with the backup.
+
+### Submission processor contract
+
+`APPROVED_PROCESSORS` in `app/sandbox_provider.py` is a process-local mapping
+from the existing provider ID to a processor instance. Startup can register
+`JoeSandboxProcessor` under `joesandbox` before starting the SQLite worker.
+It requires a code-supplied `REVIEWED_JOE_SUBMISSION` operation that implements
+`JoeSubmissionOperation` and approves the active configuration. Startup
+validates provider identity, the operation interface, the allowed endpoint,
+the saved credential, and deployment request policy. It skips duplicate
+registration and releases its registration after the worker stops.
+Production rejects directly injected fixture processors. The release ships
+without a reviewed submission operation, so production stays unregistered.
+No environment flag, plugin loader, or external approval service provides
+that operation.
+
+| Interface | Contract |
+| --- | --- |
+| `approved_for(configuration_context: str) -> bool` | Synchronously approve the active provider, endpoint and credential context. The application constructs the opaque context using an HMAC over the provider ID, API endpoint and effective credential, keyed by the deployment session secret. A changed endpoint, credential or session secret produces a different context. |
+| `async process(request: ProcessingRequest) -> ProcessingResult` | Receives the immutable internal `request_id`, DropZone `file_id` and provider-issued `environment_id`. Returns an authoritative `provider_analysis_id` and provider `status`. For JoeSandbox the ID must be the numeric analysis web ID. |
+| `NotDispatched(retry_after=None)` | Signals definite absence of an external analysis. A definitive pre-dispatch rate limit may schedule up to three attempts. |
+
+The request is metadata only. DropZone persists the requester principal and
+approved context on the job and rechecks identity or file grant, disclosure
+policy, readiness, environment availability, and context before dispatch.
+The worker sends only request metadata. The concrete processor passes the
+tenant's existing encrypted-resolver credential and options to the reviewed
+operation, after binding approval to the active context. Credential and
+endpoint changes invalidate the startup binding. Restart after changing
+configuration to evaluate approval for the new context. A production operation
+still needs a reviewed way to access only the authorized artifact, subject to
+archive protection and approved disclosure rules. No file transfer is supplied
+by the processor boundary itself.
+
+The API receipt deduplicates matching requests under the same principal and
+idempotency key. The worker carries the same internal request ID across safe
+retries and blocks a second dispatch for the same file, provider and
+environment while a dispatch remains unconfirmed. The contract supplies no
+provider-side idempotency guarantee or reconciliation method. Timeouts,
+interrupted dispatch, and unusable receipts produce an uncertain state and
+require reconciliation. DropZone does not retry uncertain work on restart.
+
+The SDK distinguishes a submission ID from the analysis web IDs available
+through submission lookup. The processing interface has no durable
+intermediate submission receipt or method for associating multiple analysis
+IDs with a request. A reviewed processor needs a reliable way to reconcile
+that boundary before it can return a confirmed analysis. Prior local-only
+requests do not gain processing jobs when a processor is registered.
+
+Settings shows registration validity separately from connection verification
+and live readiness. The processor approval method returns a single Boolean,
+so DropZone can show whether it accepted the current context. Specific
+reasons for a decline remain the responsibility of the processor.
+
+
+Keep `DROPZONE_JOESANDBOX_STATUS_LOOKUP_ALLOWED=false` until the configured
+tenant is approved for the SDK's read-only analysis lookup. To opt in, set
+`DROPZONE_JOESANDBOX_STATUS_LOOKUP_ALLOWED=true` in
+`/etc/dropzone/dropzone.env` and run `sudo systemctl restart dropzone`. The
+reader only accepts numeric analysis web IDs linked by an approved processor
+under the active endpoint and credential context. This opt-in therefore does
+not activate existing unlinked requests. The reader preserves HTTP proxy and
+TLS validation, uses persistent refresh cooldowns, and stops after terminal
+status. To allow manual HTML report checks for completed linked analyses, the
+tenant must also approve report access. Enable
+`DROPZONE_JOESANDBOX_REPORT_CHECK_ALLOWED=true` alongside status lookup and
+restart the service. DropZone opens the authenticated HTML resource request
+and checks for an HTTP 200 attachment response. It closes the response
+without reading or storing the body. Ambiguous responses leave availability
+unverified. The saved reference is the linked analysis web ID and requires
+separate provider authentication for report access.
+
+### Harmless live validation
+
+1. Obtain explicit approval for the tenant, its disclosure and quota policy,
+   and one identified harmless fixture. Confirm that a reviewed submission
+   and reconciliation operation is installed. The shipped release has none.
+2. Save the approved HTTPS endpoint and tenant credential under
+   **Settings → Features → JoeSandbox**. Test the connection, verify the
+   discovered catalog and saved default, then confirm live processor
+   registration and approval. Enable the separately approved status and report
+   operations as needed.
+3. Upload the approved fixture and save its private File Details Link. Create
+   one authorized analysis request. Record the internal ID and verify that
+   the worker associates the provider's authoritative analysis web ID.
+   If dispatch is uncertain, reconcile the original request under the tenant's
+   process before attempting any new submission.
+4. Use dashboard or REST manual refresh to confirm the provider status,
+   synchronization timestamp, and persistence after reloading. Once complete,
+   use authorized manual refresh to check HTML report availability. Verify the
+   report reference on the dashboard and using the scoped REST API.
+5. Reopen the private link in a fresh browser session for a test request
+   permitted under the anonymous policy. Verify file-scoped history and that
+   unrelated analysis records and the global dashboard remain inaccessible.
+
+The [Joe Security SDK](https://github.com/joesecurity/jbxapi/blob/master/jbxapi.py)
+documents analysis lookup by web ID and authenticated report resource retrieval.

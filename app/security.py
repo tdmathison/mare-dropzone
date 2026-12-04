@@ -63,6 +63,9 @@ def validate_csrf(request: Request, supplied_token: str | None) -> None:
 
 
 API_SCOPES = {
+    "sandbox:request": "Create local sandbox analysis requests",
+    "sandbox:read": "Read sandbox providers and analyses",
+    "sandbox:reports": "View sandbox report references",
     "files:read": "List, inspect, and download stored files",
     "files:write": "Upload new files",
     "files:acquire": "Request VirusTotal acquisitions and view their results",

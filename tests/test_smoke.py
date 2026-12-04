@@ -45,6 +45,7 @@ sys.modules.setdefault("pwdlib", types.SimpleNamespace(PasswordHash=_FakePasswor
 
 
 TEST_ROOT = Path(tempfile.mkdtemp(prefix="dropzone-test-"))
+os.environ["DROPZONE_ENV_FILE"] = os.devnull
 os.environ["DROPZONE_ENVIRONMENT"] = "development"
 os.environ["DROPZONE_DATABASE_URL"] = f"sqlite:///{TEST_ROOT / 'dropzone.db'}"
 os.environ["DROPZONE_STORAGE_PATH"] = str(TEST_ROOT / "files")
@@ -448,3 +449,55 @@ def test_shared_assets_use_stable_content_versions_and_same_origin():
             assert client.get(url[1], headers={"If-None-Match": asset.headers["etag"]}).status_code == 304
             if mime == "text/css":
                 assert ".route-tabs a[aria-current=" in asset.text
+
+
+def test_default_dotenv_location_and_override_precedence(tmp_path):
+    import base64
+    import shutil
+    import subprocess
+
+    checkout = tmp_path / "release"
+    package = checkout / "app"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "app/config.py", package / "config.py")
+    dotenv_key = base64.urlsafe_b64encode(b"d" * 32).decode()
+    env_key = base64.urlsafe_b64encode(b"e" * 32).decode()
+    (checkout / ".env").write_text(f"DROPZONE_FEATURE_ENCRYPTION_KEY={dotenv_key}\n")
+    (tmp_path / "override.env").write_text(f"DROPZONE_FEATURE_ENCRYPTION_KEY={env_key}\n")
+    env = {**os.environ, "PYTHONPATH": str(checkout)}
+    env.pop("DROPZONE_ENV_FILE", None)
+    env.pop("DROPZONE_FEATURE_ENCRYPTION_KEY", None)
+    check = (
+        "import hashlib, sys; from app.config import settings; "
+        "assert hashlib.sha256(settings.feature_encryption_key.get_secret_value().encode()).hexdigest() == sys.argv[1]"
+    )
+    expected = lambda value: hashlib.sha256(value.encode()).hexdigest()
+    for overrides, value in [
+        ({}, dotenv_key),
+        ({"DROPZONE_ENV_FILE": "override.env"}, env_key),
+        ({"DROPZONE_FEATURE_ENCRYPTION_KEY": env_key}, env_key),
+        ({"DROPZONE_FEATURE_ENCRYPTION_KEY": ""}, ""),
+    ]:
+        subprocess.run([sys.executable, "-c", check, expected(value)], cwd=tmp_path,
+                       env={**env, **overrides}, check=True)
+
+
+def test_feature_encryption_validation_distinguishes_config_failures(monkeypatch):
+    from pydantic import SecretStr
+    from app.config import settings
+    from app.features import CredentialError, encryption_key
+
+    for value, code in [
+        (None, "encryption_key_missing"),
+        (SecretStr(""), "encryption_key_empty"),
+        (SecretStr("invalid-confidential-value"), "encryption_key_invalid"),
+    ]:
+        monkeypatch.setattr(settings, "feature_encryption_key", value)
+        try:
+            encryption_key()
+        except CredentialError as error:
+            assert error.code == code
+            assert "invalid-confidential-value" not in str(error)
+        else:
+            raise AssertionError("Invalid encryption configuration was accepted")

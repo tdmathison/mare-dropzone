@@ -5,6 +5,9 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+DEFAULT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
 class Settings(BaseSettings):
     app_name: str = "MARE DropZone"
     environment: str = "development"
@@ -13,6 +16,11 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 10 * 1024 * 1024 * 1024
     upload_chunk_bytes: int = 1024 * 1024
     max_paste_bytes: int = 1024 * 1024
+    feature_encryption_key: SecretStr | None = None
+    sandbox_requests_allowed: bool = True
+    joesandbox_endpoints: str = ""
+    joesandbox_status_lookup_allowed: bool = False
+    joesandbox_report_check_allowed: bool = False
     virustotal_enabled: bool = False
     virustotal_api_key: SecretStr = SecretStr("")
     virustotal_max_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
@@ -31,7 +39,7 @@ class Settings(BaseSettings):
     enable_docs: bool = True
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=DEFAULT_ENV_FILE,
         env_prefix="DROPZONE_",
         extra="ignore",
     )
@@ -56,4 +64,4 @@ class Settings(BaseSettings):
             raise RuntimeError("Production must not use '*' in DROPZONE_ALLOWED_HOSTS.")
 
 
-settings = Settings(_env_file=os.environ.get("DROPZONE_ENV_FILE", ".env"))
+settings = Settings(_env_file=os.environ.get("DROPZONE_ENV_FILE", DEFAULT_ENV_FILE))

@@ -1,0 +1,42 @@
+{% macro table(analyses, show_file=false, csrf_token="") %}
+{% if analyses %}
+<div class="table-wrap">
+<table class="file-table">
+    <thead><tr>{% if show_file %}<th>File name</th>{% endif %}<th>Provider</th><th>Environment</th><th>Status</th>
+    <th>Analysis ID</th><th>Requested by</th><th>Created (UTC)</th><th>Last sync (UTC)</th>
+    <th>Finished (UTC)</th><th>Report reference</th></tr></thead>
+    <tbody>
+    {% for analysis in analyses %}
+    <tr id="analysis-{{ analysis.id }}">
+        {% if show_file %}<td>{% if analysis.file_id %}<a href="/admin/files/{{ analysis.file_id }}">{{ analysis.filename }}</a>{% else %}Deleted file{% endif %}</td>{% endif %}
+        <td>{{ analysis.provider }}</td><td>{{ analysis.platform }}</td><td>{{ analysis.status|capitalize }}
+            {% if analysis.processing_state == 'uncertain' %}<br><small>Provider receipt unconfirmed. Review before requesting again.</small>
+            {% elif analysis.processing_state == 'failed' %}<br><small>{{ analysis.processing_error|replace('_', ' ')|capitalize }}</small>
+            {% elif analysis.processing_state in ['queued', 'processing'] %}<br><small>Processing {{ analysis.processing_state }}</small>
+            {% elif analysis.error_message %}<br><small>{{ analysis.error_message }}</small>{% endif %}
+            {% if analysis.sync_error %}<br><small>Last sync: {{ analysis.sync_error|replace('_', ' ') }}</small>{% endif %}
+        </td>
+        <td class="hash">{{ analysis.id }}{% if analysis.provider_analysis_id %}<br>{{ analysis.provider_analysis_id }}{% endif %}</td>
+        <td>{{ analysis.requested_by }}</td><td>{{ analysis.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td>{{ analysis.last_synced_at.strftime('%Y-%m-%d %H:%M') if analysis.last_synced_at else '—' }}</td>
+        <td>{{ analysis.completed_at.strftime('%Y-%m-%d %H:%M') if analysis.completed_at else '—' }}</td>
+        <td>{% if analysis.report_reference %}{{ analysis.report_reference }}<br><small>Separate provider sign-in may be required.</small>
+            {% elif analysis.report_state == 'pending' %}Analysis pending
+            {% elif analysis.report_state == 'unknown' %}Availability unverified
+            {% elif analysis.report_state == 'restricted' %}Report restricted
+            {% else %}Report unavailable{% endif %}
+            {% if analysis.refresh_available and csrf_token and analysis.file_id %}
+            <form method="post" action="/sandbox/analyses/{{ analysis.id }}/refresh">
+                <input name="csrf_token" type="hidden" value="{{ csrf_token }}">
+                <button class="button-secondary sandbox-action" type="submit">Refresh provider status</button>
+            </form>
+            {% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">No sandbox analysis records found.</p>
+{% endif %}
+{% endmacro %}

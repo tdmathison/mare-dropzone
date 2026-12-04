@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Private File Details // {{ app_name }}{% endblock %}
+{% block content %}
+<section class="panel">
+    <h1>Private File Details</h1>
+    <form action="{{ url_for('private_file_redeem') }}" method="post" data-private-file-entry>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p role="status">Opening your private file details…</p>
+    </form>
+    <noscript>JavaScript is required to open a private File Details Link.</noscript>
+</section>
+{% endblock %}

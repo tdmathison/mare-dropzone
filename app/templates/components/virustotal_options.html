@@ -1,7 +1,8 @@
 <label class="field-label" for="vt-credential">VirusTotal API Key</label>
 <input class="text-input" id="vt-credential" type="password" name="credential" autocomplete="new-password" maxlength="512" aria-describedby="vt-credential-status"{% if feature.configured %} placeholder="Enter a new API key to replace the existing key"{% endif %}>
 <p class="form-note" id="vt-credential-status">
-    {% if feature.credential_unavailable %}
+    {% if feature.credential_error %}{{ feature.credential_error }}
+    {% elif feature.credential_unavailable %}
         <span aria-hidden="true">!</span> Credential storage unavailable. Check the service credential directory or enter a replacement key.
     {% elif feature.configured %}
         <span class="credential-configured"><span aria-hidden="true">✓</span> API key configured</span>

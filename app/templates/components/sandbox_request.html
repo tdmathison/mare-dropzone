@@ -1,0 +1,32 @@
+{% macro action(file, label="New Analysis", prominent=false) %}
+<button type="button" class="{{ 'sandbox-action' if prominent else 'button-secondary sandbox-action' }}" data-open-sandbox-request
+        data-file-id="{{ file.id }}" data-file-name="{{ file.original_filename }}">{{ label }}</button>
+{% endmacro %}
+
+{% macro dialog(catalog, csrf_token, return_path="") %}
+<dialog class="panel sandbox-request" data-sandbox-dialog data-providers="{{ catalog|tojson|forceescape }}"
+        aria-labelledby="sandbox-dialog-title" data-return-path="{{ return_path }}">
+    <h2 id="sandbox-dialog-title">Request sandbox analysis</h2>
+    <p data-sandbox-file></p>
+    <form action="/sandbox/requests" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="file_id">
+        <input type="hidden" name="idempotency_key">
+        <label class="field-label" for="sandbox-provider">Provider</label>
+        <select class="text-input" id="sandbox-provider" name="provider" required></select>
+        <label class="field-label" for="sandbox-environment">Analysis environment (Detonation VM)</label>
+        <select class="text-input" id="sandbox-environment" name="environment_id" required></select>
+        <label class="field-label" for="sandbox-case">External case reference</label>
+        <input class="text-input" id="sandbox-case" name="external_case_id" maxlength="128">
+        <label class="toggle-row">
+            <input type="checkbox" name="authorized" required>
+            I am authorized under our organization’s disclosure and analysis policy to request analysis of this file.
+        </label>
+        <p class="form-note">DropZone saves this request before any provider processing. {% if not catalog[0].readiness.provider_analysis_available %}Live JoeSandbox submission is unavailable.{% endif %}</p>
+        <p role="status" class="form-note" data-sandbox-request-status></p>
+        <a hidden class="button-secondary" data-sandbox-receipt>View analysis record</a>
+        <button type="button" class="button-secondary" data-cancel-sandbox-request>Cancel</button>
+        <button type="submit">Request Analysis</button>
+    </form>
+</dialog>
+{% endmacro %}

@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
 
@@ -185,3 +185,100 @@ class AnonymousAcquisition(Base):
     session_digest: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     client_address: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=utcnow, nullable=False)
+
+
+class SandboxAnalysis(Base):
+    __tablename__ = "sandbox_analyses"
+    __table_args__ = (
+        CheckConstraint("status IN ('requested', 'queued', 'running', 'completed', 'failed', 'cancelled', 'unknown')",
+                        name="sandbox_analysis_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    file_id: Mapped[str | None] = mapped_column(ForeignKey("files.id", ondelete="SET NULL"), index=True)
+    provider: Mapped[str] = mapped_column(String(64), index=True)
+    platform: Mapped[str] = mapped_column(String(128), index=True)
+    provider_analysis_id: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    requested_by: Mapped[str] = mapped_column(String(128))
+    requester_type: Mapped[str] = mapped_column(String(16), default="user")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    report_reference: Mapped[str | None] = mapped_column(String(128))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_message: Mapped[str | None] = mapped_column(String(255))
+    external_case_id: Mapped[str | None] = mapped_column(String(128))
+    processing_job: Mapped["SandboxProcessingJob | None"] = relationship()
+    status_sync: Mapped["SandboxStatusSync | None"] = relationship()
+
+
+class SandboxDiscovery(Base):
+    __tablename__ = "sandbox_discovery"
+
+    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(32))
+    platforms: Mapped[str | None] = mapped_column(Text)
+
+
+class SandboxEnvironmentCatalog(Base):
+    __tablename__ = "sandbox_environment_catalogs"
+
+    context: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(64), index=True)
+    environments: Mapped[str | None] = mapped_column(Text)
+    authenticated: Mapped[bool] = mapped_column(Boolean)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class SandboxRequestReceipt(Base):
+    __tablename__ = "sandbox_request_receipts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("sandbox_analyses.id", ondelete="CASCADE"))
+    payload_digest: Mapped[str] = mapped_column(String(64))
+
+
+class PrivateFileShare(Base):
+    __tablename__ = "private_file_shares"
+
+    file_id: Mapped[str] = mapped_column(ForeignKey("files.id", ondelete="CASCADE"), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(64), nullable=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class SandboxRefreshLease(Base):
+    __tablename__ = "sandbox_refresh_leases"
+
+    resource: Mapped[str] = mapped_column(String(80), primary_key=True)
+    lease_id: Mapped[str] = mapped_column(String(36))
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SandboxProcessingJob(Base):
+    __tablename__ = "sandbox_processing_jobs"
+
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("sandbox_analyses.id", ondelete="CASCADE"), primary_key=True)
+    context: Mapped[str] = mapped_column(String(64))
+    principal: Mapped[str] = mapped_column(String(80))
+    state: Mapped[str] = mapped_column(String(16), index=True, default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+
+
+class SandboxStatusSync(Base):
+    __tablename__ = "sandbox_status_sync"
+
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("sandbox_analyses.id", ondelete="CASCADE"), primary_key=True)
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    provider_status: Mapped[str | None] = mapped_column(String(32))
+    report_available: Mapped[bool | None] = mapped_column(Boolean)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+
+
+class SandboxDiscoveryDiagnostic(Base):
+    __tablename__ = "sandbox_discovery_diagnostics"
+
+    context: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64))

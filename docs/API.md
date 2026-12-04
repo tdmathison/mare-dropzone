@@ -194,3 +194,102 @@ A new request can complete immediately by reusing a verified file previously
 acquired by that token if it still exists, meets the current size limit, and
 matches the current archive policy. See the [deployment guide](DEPLOYMENT.md#virustotal-acquisition)
 for setup, access, and operational limits.
+
+## Sandbox foundation
+
+The sandbox API uses existing bearer tokens. Reads require `sandbox:read`. Analysis
+operations additionally require `files:read`, which follows DropZone's
+existing file inventory access model. Include `sandbox:reports` to see
+validated report references. A reference is an opaque identifier, not a
+download URL or credential.
+
+| Method and path | Response |
+| --- | --- |
+| GET `/api/v1/sandbox/providers` | `items` contains enabled providers, their configured state, default platform, saved discovery results, and known capabilities. Add `include_disabled=true` to include disabled providers. |
+| GET `/api/v1/sandbox/providers/{provider_id}/environments` | Cached catalog, default environment ID, discovery time, and freshness. |
+| POST `/api/v1/sandbox/analyses` | Persist an authorized analysis request. See below. |
+| GET `/api/v1/sandbox/analyses` | Paginated analyses. Accepts `q`, `provider`, `platform`, `status`, `limit`, and `offset`. |
+| GET `/api/v1/sandbox/analyses/{id}` | One analysis and its normalized status. |
+| POST `/api/v1/sandbox/analyses/{id}/refresh` | Manually synchronize an existing provider analysis. |
+| GET `/api/v1/files/{identifier}/analyses` | Paginated analyses for an existing file ID or supported hash. |
+
+A page contains `items`, `total`, `limit`, and `offset`. The default limit is
+25 and the maximum is 100. An unknown file or analysis returns 404. Lists
+remain readable when providers are disabled. Unverified capabilities and
+missing report references are represented explicitly. Successful
+authentication or platform discovery does not establish submission entitlement.
+
+The response models and query parameters are also described by the existing
+OpenAPI endpoint when enabled.
+
+To create a local request, send `sandbox:request` and `files:read` in the
+bearer token, an `Idempotency-Key` header (16–128 letters, digits, underscores,
+or hyphens), and a JSON body with `file_id`, `provider`, `environment_id`,
+`authorized: true`, and optional `external_case_id`. The file ID must be
+DropZone's internal ID. The environment ID must appear in a fresh catalog for
+the saved provider configuration. A successful POST returns `201` and a
+persistent record in `requested` state. Reusing the same key and payload with
+the same token returns the same record. A changed payload for that key returns
+`409`. A stale catalog or disabled provider returns `409`, and unknown
+environment IDs return `422`. In production the request remains local until a
+submission processor is reviewed and registered.
+
+### Request confirmation and provider status
+
+Successful creation sets `Location` and includes `confirmation: "accepted_local"`,
+the current status, and the record location. `external_submission` is true
+only after a provider analysis ID has been linked. Repeat the original POST
+with the same body, token, and key when the confirmation is lost. A replay
+returns the original ID and its current state. A changed body for the same key
+returns `409`.
+
+```json
+{
+  "id": "d39406c1-eee3-49bc-b9df-4a254684d732",
+  "request_id": "d39406c1-eee3-49bc-b9df-4a254684d732",
+  "file_id": "6a18e02a-99ad-4c02-b146-10f39d38ec9e",
+  "provider": "joesandbox",
+  "environment_id": "example-system",
+  "status": "requested",
+  "provider_analysis_id": null,
+  "processing_state": "local",
+  "processing_error": null,
+  "last_synced_at": null,
+  "provider_status": null,
+  "sync_error": null,
+  "report_state": "pending",
+  "report_reference": null,
+  "confirmation": "accepted_local",
+  "external_submission": false,
+  "location": "/api/v1/sandbox/analyses/d39406c1-eee3-49bc-b9df-4a254684d732"
+}
+```
+
+Processing states are `local`, `queued`, `processing`, `linked`, `failed`, and
+`uncertain`. Inspect and reconcile an uncertain outcome before creating a
+different request. Provider lifecycle status is separate from processing state.
+The readiness object distinguishes discovery and credentials from submission,
+status lookup, and report-reference capabilities. A successful discovery probe
+leaves submission entitlement unverified unless a reviewed processor is approved
+for the active configuration. Check `submission_provider_registered` and
+`submission_provider_approved` separately. `anonymous_requests_available`
+describes deployment and feature policy, with private-link authorization and
+quotas enforced on each request. `last_verified_connection_at` is the saved
+verification timestamp for the current endpoint and credential snapshot. The
+readiness code reflects subsequent failures separately.
+
+Refresh requires `sandbox:read`, `files:read`, an existing provider analysis ID,
+and an approved reader. Errors use `detail.code` and `detail.message`. Throttled
+responses include `Retry-After`. The API retains the last successful status and
+timestamp during provider failures.
+
+For JoeSandbox, an authorized manual refresh of a completed analysis may
+check HTML report availability when the deployment opts in. This requires
+`sandbox:reports` in addition to the status refresh scopes. A report-only
+check preserves the last successful status synchronization timestamp.
+An ambiguous provider response leaves report availability unverified.
+
+Report state is `pending`, `unknown`, `unavailable`, `restricted`, or
+`available`. A validated report reference is an opaque identifier available
+only on completed analyses and requires `sandbox:reports`. The provider retains
+control of report access.

@@ -12,7 +12,7 @@ import httpx
 from fastapi import UploadFile
 
 from .config import settings
-from .features import FeatureState
+from .features import CREDENTIAL_ERRORS, FeatureState
 
 
 API_ROOT = "https://www.virustotal.com/api/v3/files"
@@ -28,6 +28,7 @@ PROVIDER_ERROR_CODES = {
 }
 HASH_TYPES = {32: "md5", 40: "sha1", 64: "sha256"}
 ERRORS = {
+    **{code: (503, message) for code, message in CREDENTIAL_ERRORS.items()},
     "invalid_hash": (422, "Enter an MD5, SHA-1, or SHA-256 hexadecimal hash."),
     "unsupported_provider": (422, "Choose VirusTotal as the acquisition provider."),
     "anonymous_rate_limited": (429, "Anonymous acquisition limit reached. Try again later."),
@@ -81,7 +82,7 @@ def check_available(state: FeatureState) -> None:
     if not state.enabled:
         raise AcquisitionError("disabled")
     if state.credential_unavailable:
-        raise AcquisitionError("credential_unavailable")
+        raise AcquisitionError(state.credential_error or "credential_unavailable")
     if state.availability == "unconfigured":
         raise AcquisitionError(state.connection_result if state.configured else "missing_credentials")
     if not state.operational:
@@ -322,7 +323,7 @@ async def _provider_client(
 
 async def test_connection(state: FeatureState) -> None:
     if state.credential_unavailable:
-        raise AcquisitionError("credential_unavailable")
+        raise AcquisitionError(state.credential_error or "credential_unavailable")
     if not state.configured:
         raise AcquisitionError("missing_credentials")
     # The SHA-256 of the empty file is a harmless, fixed metadata probe.

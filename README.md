@@ -39,6 +39,19 @@ See the [administrator setup](docs/DEPLOYMENT.md#virustotal-acquisition)
 and the [acquisition API](docs/API.md#acquire-a-file-from-virustotal) for
 configuration, permissions, and programmatic status polling.
 
+### Sandbox
+
+Settings → Features supports system-wide JoeSandbox configuration, encrypted
+credentials, and a read-only connection test. Authorized users and API clients
+can browse analysis records and discovered environments and create explicitly
+authorized local requests. When anonymous requests are enabled, users can
+track requests for their own uploads by saving the private File Details Link.
+The upload result and file details use the same request dialog. The Sandbox
+Dashboard shows the request and its processing state. Live submission requires
+an approved processor, and this release ships without one. Cancellation is
+unimplemented. See [deployment setup](docs/DEPLOYMENT.md#joesandbox-foundation)
+and the [sandbox API](docs/API.md#sandbox-foundation).
+
 ### Pastes
 - Pastebin-style text sharing
 - Rendered and raw URLs
@@ -126,6 +139,20 @@ Run the development server:
 ```bash
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
+
+DropZone loads `.env` beside the application checkout, independent of the launch
+directory. `DROPZONE_ENV_FILE` can select another file. Process variables take
+precedence, including explicitly empty values. Restart the server after editing
+the environment or dotenv file. When setting up feature encryption for the first
+time, generate a base64 encoding of 32 random bytes:
+
+```bash
+python -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+Set the output as `DROPZONE_FEATURE_ENCRYPTION_KEY` in `.env`. Keep the original
+key if you already have encrypted credentials.
+
 
 Open:
 - `http://<host>:8000/`
