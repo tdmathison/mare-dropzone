@@ -436,3 +436,16 @@ sudo systemctl reload nginx
 Then open **Settings → Features**, save the feature settings and run **Test
 Connection**. Verify local upload and an authorized harmless acquisition in
 the target deployment.
+
+## JoeSandbox Submissions
+
+DropZone uses JoeSandbox's multipart submission API after an authorized analyst confirms external disclosure. Validate the integration with an explicitly approved harmless fixture before enabling production use.
+
+1. Back up the database and storage directory before upgrading. Startup creates the submission history table for new installations and adds missing nullable `submission_id` and `service_url` columns without rewriting existing records.
+2. Keep `DROPZONE_SESSION_SECRET` strong and stable. It protects the saved JoeSandbox API key. Re-enter the key after rotating the session secret.
+3. For Cloud Pro, enter `https://jbxcloud.joesecurity.org/api`. For an on-premises service, configure `DROPZONE_JOESANDBOX_ALLOWED_API_URLS` with the exact approved HTTPS API roots. Keep the deployment's trust store, outbound restrictions and proxy settings. Known Cloud endpoints require analyst acceptance in the submission dialog. For a custom Cloud API host that also uses the vendor Cloud terms, `DROPZONE_JOESANDBOX_ACCEPT_TERMS=true` enables the same per-submission prompt. This setting does not grant acceptance. If the provider requires account-level acceptance, sign in to the JoeSandbox account and complete its prompt.
+4. In **Settings → Features → JoeSandbox Submissions**, save the URL and an entitled API key. **Test Connection** verifies authenticated discovery. Use **Files** and **Submit files to JoeSandbox** permissions for analysts authorized to disclose artifacts under your organization's policy.
+5. From **File Details**, choose an analysis system and confirm external disclosure. DropZone verifies the original byte length and SHA-256 before upload. It opens only its own storage wrapper when present. An original archive and its password protection are preserved.
+6. A confirmed response records the submission ID. Use **Refresh analysis** to look up the WebID and website analysis ID. Refresh is a read-only provider operation and remains available to authorized users when new submissions are disabled. Existing links use the HTTPS service recorded at submission time, subject to the outbound allowlist. History rows created before service binding remain visible.
+
+The application makes one submission request per confirmation. After an uncertain outcome or failure to persist a provider-confirmed submission, check JoeSandbox before attempting another submission. [JoeSandbox Python SDK](https://github.com/joesecurity/jbxapi/blob/master/docs/api.md)

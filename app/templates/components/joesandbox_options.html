@@ -1,0 +1,5 @@
+<label class="field-label" for="joesandbox-api-url">JoeSandbox URL</label>
+<input class="text-input" id="joesandbox-api-url" name="api_url" type="url" maxlength="2048" value="{{ feature.options.api_url }}" placeholder="https://jbxcloud.joesecurity.org/api">
+{% with credential_id="joesandbox-credential", credential_label="JoeSandbox API Key" %}
+{% include "components/feature_credential.html" %}
+{% endwith %}

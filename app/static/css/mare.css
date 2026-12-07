@@ -869,3 +869,18 @@ footer {
 .credential-configured {
     color: var(--ok);
 }
+
+dialog.panel {
+    width: calc(100% - 40px);
+    margin: auto;
+    color: inherit;
+    overflow-wrap: anywhere;
+}
+
+dialog.panel select {
+    max-width: 100%;
+}
+
+dialog.panel::backdrop {
+    background: rgb(0 0 0 / 65%);
+}

@@ -1,3 +1,4 @@
+import base64
 import logging
 import os
 import re
@@ -7,7 +8,10 @@ from datetime import timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, SecretStr
+from Cryptodome.Cipher import AES
+from Cryptodome.Hash import SHA256
+from Cryptodome.Protocol.KDF import HKDF
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -30,6 +34,20 @@ class VirusTotalOptions(BaseModel):
     @property
     def effective_max_bytes(self) -> int:
         return min(settings.max_upload_bytes, self.max_bytes)
+
+
+class JoeSandboxOptions(BaseModel):
+    api_url: str = ""
+
+    @field_validator("api_url")
+    @classmethod
+    def normalize_api_url(cls, value: str) -> str:
+        from .joesandbox import https_url
+
+        value = value.strip().rstrip("/")
+        if value and (not https_url(value) or not value.endswith("/api")):
+            raise ValueError("Enter an HTTPS JoeSandbox API URL ending in /api.")
+        return value
 
 
 @dataclass(frozen=True)
@@ -78,7 +96,19 @@ def _defaults() -> VirusTotalOptions:
 
 
 VIRUSTOTAL = "virustotal"
+JOESANDBOX = "joesandbox"
 FEATURES = {
+    JOESANDBOX: FeatureDefinition(
+        JOESANDBOX,
+        "JoeSandbox Submissions",
+        "Submit files for analysis on your configured JoeSandbox service.",
+        "A JoeSandbox API key for the configured service.",
+        "components/joesandbox_options.html",
+        JoeSandboxOptions,
+        lambda: False,
+        lambda: SecretStr(""),
+        can_test=True,
+    ),
     VIRUSTOTAL: FeatureDefinition(
         VIRUSTOTAL,
         "VirusTotal File Acquisition",
@@ -109,9 +139,31 @@ def candidate_credential(value: object) -> SecretStr:
     raise ValueError("Invalid credential format")
 
 
-def write_credential(value: str) -> str:
+def _credential_cipher(ref: str, nonce: bytes | None = None):
+    secret = settings.session_secret
+    if secret == "CHANGE-ME-WITH-A-RANDOM-SECRET" or len(secret) < 32:
+        raise ValueError("A strong session secret is required for JoeSandbox credential storage.")
+    key = HKDF(secret.encode(), 32, bytes.fromhex(ref), SHA256, context=b"dropzone-feature-credential-v1")
+    return AES.new(key, AES.MODE_GCM, nonce=nonce)
+
+
+def _read_credential(ref: str, feature_id: str) -> str:
+    value = _secret_path(ref).read_text(encoding="ascii").strip()
+    if feature_id != JOESANDBOX:
+        return value
+    encrypted = base64.b64decode(value, validate=True)
+    return _credential_cipher(ref, encrypted[:16]).decrypt_and_verify(
+        encrypted[32:], encrypted[16:32],
+    ).decode("ascii")
+
+
+def write_credential(value: str, feature_id: str = VIRUSTOTAL) -> str:
     ref = uuid4().hex
     path = _secret_path(ref)
+    if feature_id == JOESANDBOX:
+        cipher = _credential_cipher(ref)
+        encrypted, tag = cipher.encrypt_and_digest(value.encode("ascii"))
+        value = base64.b64encode(cipher.nonce + tag + encrypted).decode("ascii")
     path.parent.mkdir(mode=0o700, exist_ok=True)
     try:
         with open(path, "x", encoding="ascii", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
@@ -156,7 +208,7 @@ def feature_state(db: Session, feature_id: str = VIRUSTOTAL) -> FeatureState:
         credential, source = "", "none"
     elif ref:
         try:
-            credential = _secret_path(ref).read_text(encoding="ascii").strip()
+            credential = _read_credential(ref, feature_id)
         except (OSError, UnicodeError, ValueError) as error:
             logger.warning(
                 "feature=%s stage=credential_retrieval error=credential_unavailable exception=%s",
@@ -181,7 +233,7 @@ def feature_state(db: Session, feature_id: str = VIRUSTOTAL) -> FeatureState:
         availability = "disabled"
     elif unavailable:
         availability = "unavailable"
-    elif not credential or result in {"invalid_credentials", "provider_permissions"}:
+    elif (feature_id == JOESANDBOX and options.api_url not in settings.joesandbox_api_urls) or not credential or result in {"invalid_credentials", "provider_permissions"}:
         availability = "unconfigured"
     elif recent and result in {"timeout", "provider_unreachable", "provider_response", "rate_limited", "quota_exhausted"}:
         availability = "unavailable"

@@ -15,7 +15,7 @@
     <p>{{ feature.definition.description }}</p>
     <p class="form-note">
         {% if feature.availability == 'disabled' %}Disabled
-        {% elif feature.availability == 'operational' %}Enabled · Operational
+        {% elif feature.availability == 'operational' %}Enabled · {% if feature.definition.id == 'joesandbox' %}Configured{% else %}Operational{% endif %}
         {% elif feature.availability == 'unconfigured' %}Enabled · Configuration required
         {% else %}Enabled · Temporarily unavailable{% endif %}
     </p>
@@ -34,10 +34,12 @@
                     {% if feature.last_probe %}{{ feature.last_probe.message }} · {{ feature.last_probe.checked_at }}
                     {% else %}API connectivity has not been tested in this session.{% endif %}
                 </p>
+                {% if feature.definition.id == 'virustotal' %}
                 <p class="form-note">
                     {% if feature.download_verified %}File download capability verified by a completed acquisition using the saved key.
                     {% else %}File download capability has not been verified for the effective API key.{% endif %}
                 </p>
+                {% endif %}
                 <button type="button" class="button-secondary" data-feature-test-url="/account/features/{{ feature.definition.id }}/test">Test Connection</button>
             </section>
             {% endif %}

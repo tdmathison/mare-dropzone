@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from .config import settings
-from .database import Base, SessionLocal, engine
+from .database import SessionLocal, initialize_schema
 from .models import Role, User
 from .security import generate_temporary_password, hash_password
 from .rbac import ADMINISTRATOR_ROLE, ensure_default_roles
@@ -16,7 +16,7 @@ def create_user(username: str | None = None) -> int:
         db_path = Path(settings.database_url.removeprefix("sqlite:///"))
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    Base.metadata.create_all(bind=engine)
+    initialize_schema()
     with SessionLocal() as setup_db:
         ensure_default_roles(setup_db)
 

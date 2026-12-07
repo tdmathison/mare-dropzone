@@ -185,3 +185,19 @@ class AnonymousAcquisition(Base):
     session_digest: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     client_address: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=utcnow, nullable=False)
+
+
+class JoeSandboxSubmission(Base):
+    __tablename__ = "joesandbox_submissions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    file_id: Mapped[str] = mapped_column(ForeignKey("files.id", ondelete="CASCADE"), index=True)
+    submission_id: Mapped[str | None] = mapped_column(String(128))
+    service_url: Mapped[str | None] = mapped_column(Text)
+    analysis_id: Mapped[str] = mapped_column(String(64))
+    system_id: Mapped[str] = mapped_column(String(256))
+    system_name: Mapped[str] = mapped_column(String(512))
+    analysis_url: Mapped[str] = mapped_column(Text)
+    username: Mapped[str] = mapped_column(String(128))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    state: Mapped[str | None] = mapped_column(String(64))

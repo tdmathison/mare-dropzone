@@ -72,6 +72,77 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="button-danger" type="submit">DELETE</button>
         </form>
+        {% if joesandbox_action %}
+        <button type="button" class="button-secondary" data-joesandbox-open>Submit to JoeSandbox</button>
+        {% endif %}
     </div>
+</section>
+{% if joesandbox_action %}
+<dialog class="panel auth-panel" aria-labelledby="joesandbox-title" data-joesandbox-dialog>
+    <h2 id="joesandbox-title">Submit to JoeSandbox</h2>
+    <p>{{ file.original_filename }} · {{ file.size }} bytes</p>
+    <p>Submitting discloses the original file to the configured JoeSandbox service under the organization's external disclosure policy.</p>
+    <form action="/admin/files/{{ file.id }}/joesandbox" method="post" data-joesandbox-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>
+            Analysis system
+            <select name="system_id" required disabled></select>
+        </label>
+        <p role="status" data-joesandbox-status></p>
+        <label class="toggle-row">
+            <input type="checkbox" name="confirmed" value="yes" required>
+            <span>I am authorized to disclose this file to JoeSandbox.</span>
+        </label>
+        {% if joesandbox_terms_url %}
+        <input type="hidden" name="terms_document" value="{{ joesandbox_terms_url }}">
+        <p class="form-note">If JoeSandbox prompts you to sign in, use your JoeSandbox account to review the terms.</p>
+        <label class="toggle-row">
+            <input type="checkbox" name="terms_accepted" value="yes" required>
+            <span>I accept the JoeSandbox <a href="{{ joesandbox_terms_url }}" target="_blank" rel="noopener noreferrer">Terms and Conditions</a> for this submission.</span>
+        </label>
+        {% endif %}
+        <div class="action-row">
+            <button type="submit" disabled>Submit Analysis</button>
+            <button type="button" class="button-secondary" data-joesandbox-cancel>Cancel</button>
+        </div>
+    </form>
+</dialog>
+{% endif %}
+<section class="panel" aria-labelledby="joesandbox-history">
+    <h2 id="joesandbox-history">JoeSandbox Submissions</h2>
+    {% if joesandbox_submissions %}
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Submission ID</th><th>Analysis ID</th><th>Analysis System</th><th>Submitted By</th><th>Submission Date</th><th>View Analysis</th></tr></thead>
+            <tbody>
+            {% for submission, link in joesandbox_submissions %}
+                <tr>
+                    <td>{{ submission.submission_id or "Unavailable" }}</td>
+                    <td>{{ submission.analysis_id or "Pending" }}</td>
+                    <td>{{ submission.system_name }}</td>
+                    <td>{{ submission.username }}</td>
+                    <td>{{ submission.submitted_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</td>
+                    <td>
+                        {% if link %}
+                        <a href="{{ link }}" target="_blank" rel="noopener noreferrer">View Analysis</a>
+                        {% else %}
+                        {% if submission.analysis_id %}Unavailable{% else %}Pending{% endif %}
+                        {% if joesandbox_refresh and submission.submission_id and submission.service_url == joesandbox_service %}
+                        <form class="inline-form" action="/admin/files/{{ file.id }}/joesandbox/{{ submission.id }}/refresh" method="post" data-joesandbox-refresh>
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <button type="submit" class="button-secondary">Refresh analysis</button>
+                            <span role="status"></span>
+                        </form>
+                        {% endif %}
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>No JoeSandbox submissions for this file.</p>
+    {% endif %}
 </section>
 {% endblock %}

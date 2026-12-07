@@ -11,8 +11,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -20,7 +22,9 @@ from .acquisition import AcquisitionOwner, acquisition_workers, enqueue, owned_j
 from .audit import client_ip, record_event
 from .features import (
     FEATURES as MANAGED_FEATURES,
+    JOESANDBOX,
     VIRUSTOTAL,
+    JoeSandboxOptions,
     FeatureState,
     feature_state,
     candidate_credential,
@@ -28,10 +32,14 @@ from .features import (
     settings_row,
     write_credential,
 )
+from .joesandbox import (
+    JoeSandboxError, discover_systems, record_confirmed_submission,
+    submission_analysis, submission_terms_url, submission_website, submit_sample,
+)
 from .ingestion import get_application_settings, register_upload
 from .config import settings
-from .database import Base, SessionLocal, engine
-from .models import AcquisitionJob, AcquisitionTokenOwner, ApiToken, ApplicationSettings, AuditEvent, Paste, Role, StoredFile, User, utcnow
+from .database import SessionLocal, initialize_schema
+from .models import AcquisitionJob, AcquisitionTokenOwner, ApiToken, ApplicationSettings, AuditEvent, JoeSandboxSubmission, Paste, Role, StoredFile, User, utcnow
 from .middleware import SecurityHeadersMiddleware
 from .access import default_landing_path, get_permissions, get_role, has_feature, require_feature
 from .rbac import (
@@ -52,7 +60,10 @@ from .security import (
     validate_csrf,
     verify_password,
 )
-from .storage import UploadTooLarge, download_filename, resolve_storage_file, save_upload
+from .storage import (
+    StoredArtifactIntegrityError, UploadTooLarge, download_filename,
+    resolve_storage_file, save_upload, verified_original,
+)
 from .version import __version__
 from .virustotal import ERRORS as ACQUISITION_ERRORS, AcquisitionError, normalize_hash, test_connection
 
@@ -98,7 +109,7 @@ async def lifespan(app: FastAPI):
         db_path = Path(settings.database_url.removeprefix("sqlite:///"))
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    Base.metadata.create_all(bind=engine)
+    initialize_schema()
     with SessionLocal() as db:
         ensure_default_roles(db)
         if db.get(ApplicationSettings, 1) is None:
@@ -647,7 +658,7 @@ def render_features(request: Request, db: Session, *, error: str | None = None, 
             "credential_source": state.credential_source,
             "credential_unavailable": state.credential_unavailable,
             "download_verified": state.credential_source == "managed" and state.connection_result == "download_verified",
-            "last_probe": request.session.get("feature_probe_result") if definition.id == VIRUSTOTAL else None,
+            "last_probe": request.session.get("feature_probe_result" if definition.id == VIRUSTOTAL else "joesandbox_probe_result"),
         })
     return templates.TemplateResponse(
         request=request, name="feature_settings.html", status_code=status,
@@ -698,7 +709,20 @@ async def save_feature(feature_id: str, request: Request, db: Session = Depends(
     try:
         updated = type(options).model_validate(values)
     except ValidationError:
-        return render_features(request, db, error="Enter acquisition limits within the displayed ranges.", status=400)
+        message = (
+            "Enter an HTTPS JoeSandbox API URL ending in /api."
+            if feature_id == JOESANDBOX else "Enter acquisition limits within the displayed ranges."
+        )
+        return render_features(request, db, error=message, status=400)
+    if isinstance(updated, JoeSandboxOptions):
+        if updated.api_url and updated.api_url not in settings.joesandbox_api_urls:
+            return render_features(request, db, error="The JoeSandbox API URL is outside the configured outbound allowlist.", status=400)
+        if updated.api_url != options.api_url and state.credential_source == "managed" and not (credential or remove):
+            return render_features(request, db, error="Enter the API key for the new JoeSandbox URL.", status=400)
+        if credential and not updated.api_url:
+            return render_features(request, db, error="Enter the JoeSandbox API URL for this key.", status=400)
+        if credential and (settings.session_secret == "CHANGE-ME-WITH-A-RANDOM-SECRET" or len(settings.session_secret) < 32):
+            return render_features(request, db, error="A strong DropZone session secret is required to save the JoeSandbox API key.", status=503)
     if credential and remove:
         return render_features(request, db, error="Enter a valid API key or select removal.", status=400)
 
@@ -706,7 +730,7 @@ async def save_feature(feature_id: str, request: Request, db: Session = Depends(
     old_ref = row.credential_ref
     try:
         if credential:
-            row.credential_ref = write_credential(credential)
+            row.credential_ref = write_credential(credential, feature_id)
             event = "CREDENTIAL_REPLACED" if state.configured else "CREDENTIAL_CONFIGURED"
             add_feature_audit(db, request, actor.username, feature_id, event, "saved")
         elif remove:
@@ -730,7 +754,9 @@ async def save_feature(feature_id: str, request: Request, db: Session = Depends(
         db.rollback()
         # A failed save leaves any unreferenced file for startup cleanup.
         return render_features(request, db, error="DropZone could not save the feature settings.", status=500)
-    if credential or remove:
+    if feature_id == JOESANDBOX:
+        request.session.pop("joesandbox_probe_result", None)
+    elif credential or remove:
         request.session.pop("feature_probe_result", None)
     if old_ref != row.credential_ref:
         try:
@@ -780,6 +806,45 @@ async def test_virustotal_connection(request: Request, db: Session = Depends(get
     db.commit()
     request.session["feature_probe_result"] = probe
     return JSONResponse(probe, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/account/features/joesandbox/test")
+async def test_joesandbox_connection(request: Request, db: Session = Depends(get_db)):
+    actor = feature_administrator(request, db).username
+    state = feature_state(db, JOESANDBOX)
+    db.rollback()
+    result, status = "ok", 200
+    async with request.form() as form:
+        validate_csrf(request, form.get("csrf_token"))
+        try:
+            candidate = candidate_credential(form.get("credential", "")).get_secret_value()
+            options = JoeSandboxOptions(api_url=form.get("api_url", state.options.api_url))
+        except ValueError:
+            candidate = ""
+            result, status = "invalid_configuration", 422
+            message = "Enter a valid API key and HTTPS JoeSandbox API URL."
+
+    if result == "ok":
+        try:
+            if not candidate and options.api_url != state.options.api_url:
+                raise JoeSandboxError("candidate_key_required", "Enter the API key for the unsaved JoeSandbox URL.", 422)
+            if not candidate and state.credential_unavailable:
+                raise JoeSandboxError("credential_unavailable", "DropZone could not read the saved JoeSandbox API key.", 503)
+            systems = await discover_systems(options.api_url, candidate or state.credential.get_secret_value())
+            message = "Connection successful. " + (
+                f"Available analysis systems: {len(systems)}." if systems else "The account returned no analysis systems."
+            )
+        except JoeSandboxError as error:
+            result, status, message = error.code, error.status, str(error)
+    probe = {
+        "code": result,
+        "message": message,
+        "checked_at": utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+    add_feature_audit(db, request, actor, JOESANDBOX, "CONNECTION_TEST", result)
+    db.commit()
+    request.session["joesandbox_probe_result"] = probe
+    return JSONResponse(probe, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/account/password", response_class=HTMLResponse)
@@ -1295,6 +1360,12 @@ def admin_file_detail(file_id: str, request: Request, db: Session = Depends(get_
     if record is None:
         raise HTTPException(status_code=404, detail="File not found.")
     path = resolve_storage_file(record.stored_filename)
+    present = path.is_file()
+    joe = feature_state(db, JOESANDBOX)
+    submissions = db.scalars(
+        select(JoeSandboxSubmission).where(JoeSandboxSubmission.file_id == record.id)
+        .order_by(JoeSandboxSubmission.submitted_at.desc(), JoeSandboxSubmission.id)
+    )
     return templates.TemplateResponse(
         request=request,
         name="admin_file_detail.html",
@@ -1302,10 +1373,164 @@ def admin_file_detail(file_id: str, request: Request, db: Session = Depends(get_
             request,
             db,
             file=record,
-            file_present=path.is_file(),
+            file_present=present,
+            joesandbox_action=present and joe.operational and has_feature(db, user, "joesandbox_submit"),
+            joesandbox_terms_url=submission_terms_url(joe.options.api_url),
+            joesandbox_refresh=joe.configured and has_feature(db, user, "joesandbox_submit"),
+            joesandbox_service=joe.options.api_url,
+            joesandbox_submissions=[
+                (submission, submission_website(submission, joe.options.api_url))
+                for submission in submissions
+            ],
             download_url=request.url_for("download_file", token=record.download_token),
         ),
     )
+
+
+def joesandbox_file_access(file_id: str, request: Request, db: Session):
+    actor = require_feature(db, session_user(request, db), "files")
+    require_feature(db, actor, "joesandbox_submit")
+    record = db.get(StoredFile, file_id)
+    if record is None or not resolve_storage_file(record.stored_filename).is_file():
+        raise HTTPException(status_code=404, detail="Stored file not found.")
+    return actor.username, record, feature_state(db, JOESANDBOX)
+
+
+async def joesandbox_systems(state: FeatureState):
+    if not state.enabled:
+        raise JoeSandboxError("disabled", "JoeSandbox Submissions is disabled.", 503)
+    if state.credential_unavailable:
+        raise JoeSandboxError("credential_unavailable", "DropZone could not read the saved JoeSandbox API key.", 503)
+    systems = await discover_systems(state.options.api_url, state.credential.get_secret_value())
+    if not systems:
+        raise JoeSandboxError("no_systems", "JoeSandbox returned no available analysis systems.", 503)
+    return systems
+
+
+def joesandbox_error(error: JoeSandboxError):
+    return JSONResponse(
+        {"code": error.code, "message": str(error)},
+        status_code=error.status, headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/admin/files/{file_id}/joesandbox/systems")
+async def file_joesandbox_systems(file_id: str, request: Request, db: Session = Depends(get_db)):
+    _, _, state = joesandbox_file_access(file_id, request, db)
+    db.rollback()
+    try:
+        systems = await joesandbox_systems(state)
+    except JoeSandboxError as error:
+        return joesandbox_error(error)
+    return JSONResponse({"systems": systems}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/admin/files/{file_id}/joesandbox")
+async def file_joesandbox_submit(
+    file_id: str, request: Request, csrf_token: str = Form(...),
+    system_id: str = Form(...), confirmed: str = Form(""), terms_accepted: str = Form(""),
+    terms_document: str = Form(""), db: Session = Depends(get_db),
+):
+    actor, record, state = joesandbox_file_access(file_id, request, db)
+    validate_csrf(request, csrf_token)
+    if confirmed != "yes":
+        raise HTTPException(status_code=422, detail="Confirm external disclosure before submitting.")
+    terms_url = submission_terms_url(state.options.api_url)
+    if terms_url and terms_accepted != "yes":
+        raise HTTPException(status_code=422, detail="Accept the JoeSandbox Terms and Conditions before submitting.")
+    if terms_url and terms_document != terms_url:
+        raise HTTPException(status_code=422, detail="Reopen the submission dialog and review the current JoeSandbox Terms and Conditions.")
+    record_event(db, request, "JOESANDBOX_SUBMISSION_REQUESTED", username=actor, file_id=file_id)
+    try:
+        systems = await joesandbox_systems(state)
+        selected = next((system for system in systems if system["id"] == system_id), None)
+        if selected is None:
+            raise JoeSandboxError("invalid_system", "Choose an available JoeSandbox analysis system.", 422)
+        try:
+            sample = await run_in_threadpool(verified_original, record)
+        except FileNotFoundError:
+            raise JoeSandboxError("missing_artifact", "Stored file not found.", 404) from None
+        except (StoredArtifactIntegrityError, OSError):
+            raise JoeSandboxError("artifact_integrity", "DropZone could not verify the original artifact.", 409) from None
+        credential = state.credential.get_secret_value()
+        with sample:
+            if terms_url:
+                record_event(
+                    db, request, "JOESANDBOX_TERMS_ACCEPTED", username=actor,
+                    file_id=file_id, detail=terms_url,
+                )
+            response = await submit_sample(
+                state.options.api_url, credential, system_id, record.original_filename, sample,
+                terms_accepted=terms_url is not None and terms_accepted == "yes",
+            )
+        submission = record_confirmed_submission(
+            db, response, file_id=file_id, system_id=system_id, system_name=selected["name"],
+            username=actor, api_url=state.options.api_url, credential=credential,
+        )
+    except JoeSandboxError as error:
+        record_event(db, request, "JOESANDBOX_SUBMISSION_FAILED", username=actor, file_id=file_id, detail=error.code)
+        return joesandbox_error(error)
+
+    submission_id = submission.submission_id
+    try:
+        # The confirmation audit and submission metadata commit together.
+        record_event(
+            db, request, "JOESANDBOX_SUBMISSION_CONFIRMED", username=actor,
+            file_id=file_id, detail=f"submission_id={submission_id}",
+        )
+    except SQLAlchemyError:
+        db.rollback()
+        return joesandbox_error(JoeSandboxError(
+            "submission_not_saved",
+            f"JoeSandbox accepted submission {submission_id}, but DropZone could not save its history. Verify it in JoeSandbox before retrying.",
+            500,
+        ))
+    return JSONResponse(
+        {"submission_id": submission_id, "message": "JoeSandbox accepted the submission. Analysis is pending."},
+        status_code=201, headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/admin/files/{file_id}/joesandbox/{record_id}/refresh")
+async def refresh_joesandbox_submission(
+    file_id: str, record_id: str, request: Request, csrf_token: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    actor = require_feature(db, session_user(request, db), "files")
+    require_feature(db, actor, "joesandbox_submit")
+    validate_csrf(request, csrf_token)
+    submission = db.get(JoeSandboxSubmission, record_id)
+    if submission is None or submission.file_id != file_id or not submission.submission_id:
+        raise HTTPException(status_code=404, detail="JoeSandbox submission not found.")
+    state = feature_state(db, JOESANDBOX)
+    if submission.service_url != state.options.api_url:
+        return joesandbox_error(JoeSandboxError(
+            "service_changed", "The submission belongs to a different JoeSandbox configuration.", 409,
+        ))
+    if submission.analysis_url:
+        return RedirectResponse(f"/admin/files/{quote(file_id)}", status_code=303)
+
+    submission_id, system_id, prior_webid = submission.submission_id, submission.system_id, submission.analysis_id
+    db.rollback()
+    try:
+        webid, link = await submission_analysis(
+            state.options.api_url, state.credential.get_secret_value(), submission_id, system_id,
+        )
+    except JoeSandboxError as error:
+        return joesandbox_error(error)
+    if webid and (not prior_webid or webid == prior_webid):
+        try:
+            db.execute(update(JoeSandboxSubmission).where(
+                JoeSandboxSubmission.id == record_id, JoeSandboxSubmission.analysis_url == "",
+                JoeSandboxSubmission.analysis_id.in_(("", webid)),
+            ).values(analysis_id=webid, analysis_url=link))
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+            return joesandbox_error(JoeSandboxError(
+                "metadata_not_saved", "DropZone could not save the analysis metadata.", 500,
+            ))
+    return RedirectResponse(f"/admin/files/{quote(file_id)}", status_code=303)
 
 
 @app.get("/admin/files/{file_id}/download")

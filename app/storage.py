@@ -1,6 +1,12 @@
+from __future__ import annotations
+
 import hashlib
 import os
 import secrets
+import zipfile
+import zlib
+from tempfile import TemporaryFile
+from typing import TYPE_CHECKING, BinaryIO
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -9,6 +15,9 @@ from fastapi import UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from .config import settings
+
+if TYPE_CHECKING:
+    from .models import StoredFile
 
 
 @dataclass(slots=True)
@@ -30,6 +39,10 @@ class UploadTooLarge(Exception):
 
 
 class UploadHashMismatch(Exception):
+    pass
+
+
+class StoredArtifactIntegrityError(Exception):
     pass
 
 
@@ -141,3 +154,50 @@ def resolve_storage_file(stored_filename: str) -> Path:
 
 def download_filename(original_filename: str, is_archived: bool) -> str:
     return f"{original_filename}.zip" if is_archived else original_filename
+
+
+def verified_original(record: StoredUpload | StoredFile) -> BinaryIO:
+    """Return a private, verified snapshot of the uploaded bytes."""
+    import pyzipper
+
+    snapshot = TemporaryFile(mode="w+b")
+    path = resolve_storage_file(record.stored_filename)
+    digest = hashlib.sha256()
+    size = 0
+
+    def copy(source: BinaryIO) -> None:
+        nonlocal size
+        while chunk := source.read(settings.upload_chunk_bytes):
+            size += len(chunk)
+            if size > record.size:
+                raise StoredArtifactIntegrityError
+            digest.update(chunk)
+            snapshot.write(chunk)
+
+    invalid_archive_errors = (
+        zipfile.BadZipFile, getattr(pyzipper, "BadZipFile", zipfile.BadZipFile),
+        RuntimeError, ValueError, EOFError, zlib.error,
+    )
+    try:
+        with path.open("rb") as stored:
+            if record.is_archived:
+                if not record.archive_password:
+                    raise StoredArtifactIntegrityError
+                with pyzipper.AESZipFile(stored) as archive:
+                    member = _safe_archive_member(record.original_filename)
+                    if archive.namelist() != [member] or archive.getinfo(member).file_size != record.size:
+                        raise StoredArtifactIntegrityError
+                    with archive.open(member, pwd=record.archive_password.encode("utf-8")) as original:
+                        copy(original)
+            else:
+                copy(stored)
+        if size != record.size or digest.hexdigest() != record.sha256:
+            raise StoredArtifactIntegrityError
+        snapshot.seek(0)
+        return snapshot
+    except invalid_archive_errors as error:
+        snapshot.close()
+        raise StoredArtifactIntegrityError from error
+    except BaseException:
+        snapshot.close()
+        raise
