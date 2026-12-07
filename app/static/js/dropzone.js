@@ -94,13 +94,22 @@ const joeDialog = document.querySelector("[data-joesandbox-dialog]");
 if (joeDialog) {
     const form = joeDialog.querySelector("[data-joesandbox-form]");
     const system = form.elements.namedItem("system_id");
+    const disclosure = form.elements.namedItem("confirmed");
+    const terms = form.elements.namedItem("terms_accepted");
     const submit = form.querySelector("[type=submit]");
     const status = form.querySelector("[data-joesandbox-status]");
     let discovery;
     let submitting = false;
+    let attempted = false;
+    const updateSubmit = () => {
+        submit.disabled = attempted || system.disabled || !system.value || !disclosure.checked ||
+            (terms !== null && !terms.checked);
+    };
+    form.addEventListener("change", updateSubmit);
     document.querySelector("[data-joesandbox-open]").addEventListener("click", async () => {
         const controller = new AbortController();
         discovery = controller;
+        attempted = false;
         form.reset();
         system.replaceChildren();
         system.disabled = submit.disabled = true;
@@ -116,7 +125,8 @@ if (joeDialog) {
             }
             system.add(new Option("Choose an analysis system", ""));
             for (const entry of result.systems) system.add(new Option(entry.name, entry.id));
-            system.disabled = submit.disabled = false;
+            system.disabled = false;
+            updateSubmit();
             status.textContent = "";
         } catch {
             if (!controller.signal.aborted) status.textContent = "Could not load JoeSandbox analysis systems.";
@@ -132,11 +142,15 @@ if (joeDialog) {
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         if (submitting || submit.disabled) return;
-        submitting = submit.disabled = true;
-        status.textContent = "Checking submission availability…";
+        attempted = submitting = submit.disabled = true;
+        status.textContent = "Submitting to JoeSandbox…";
         try {
             const response = await fetch(form.action, {method: "POST", body: new FormData(form)});
             const result = await response.json();
+            if (response.status === 201 && result.submission_id) {
+                window.location.reload();
+                return;
+            }
             status.textContent = result.message || result.detail || "DropZone could not confirm the submission.";
         } catch {
             status.textContent = "DropZone could not confirm the submission. Check before trying again.";
@@ -145,3 +159,28 @@ if (joeDialog) {
         }
     });
 }
+
+
+document.addEventListener("submit", async (event) => {
+    const form = event.target;
+    if (!form.matches("[data-joesandbox-refresh]")) return;
+    event.preventDefault();
+    const button = form.querySelector("button");
+    const status = form.querySelector("[role=status]");
+    if (button.disabled) return;
+    button.disabled = true;
+    status.textContent = "Checking JoeSandbox…";
+    try {
+        const response = await fetch(form.action, {method: "POST", body: new FormData(form)});
+        if (response.redirected && response.ok) {
+            window.location.reload();
+            return;
+        }
+        const result = await response.json();
+        status.textContent = result.message || result.detail || "DropZone could not refresh the analysis.";
+    } catch {
+        status.textContent = "DropZone could not refresh the analysis.";
+    } finally {
+        button.disabled = false;
+    }
+});

@@ -67,3 +67,58 @@ for (const [feature, apiUrl] of [
         assert.match(resultElement.textContent, /rejected/);
     });
 }
+
+test("JoeSandbox dialog requires system selection, disclosure, and fresh terms acceptance", async () => {
+    const fields = {
+        system_id: {value: "", disabled: true, replaceChildren() {}, add() {}},
+        confirmed: {checked: false},
+        terms_accepted: {checked: false},
+    };
+    const submit = {disabled: true};
+    const formEvents = {};
+    const form = {
+        elements: {namedItem: name => fields[name] ?? null},
+        querySelector: selector => selector === "[type=submit]" ? submit : {},
+        addEventListener: (event, handler) => { formEvents[event] = handler; },
+        reset: () => {
+            fields.system_id.value = "";
+            fields.confirmed.checked = fields.terms_accepted.checked = false;
+        },
+    };
+    const dialog = {
+        querySelector: selector => selector === "[data-joesandbox-form]" ? form : {addEventListener() {}},
+        addEventListener() {},
+        showModal() {},
+    };
+    let open;
+    const document = {
+        querySelector: selector => ({
+            "[data-joesandbox-dialog]": dialog,
+            "[data-joesandbox-open]": {addEventListener: (_, callback) => { open = callback; }},
+        })[selector],
+        querySelectorAll: () => [],
+        addEventListener() {},
+    };
+    const fetch = async () => {
+        assert.equal(submit.disabled, true);
+        return {ok: true, json: async () => ({systems: [{id: "vm", name: "VM"}]})};
+    };
+    const source = fs.readFileSync(path.join(__dirname, "../app/static/js/dropzone.js"), "utf8");
+    vm.runInNewContext(source, {document, fetch, AbortController, Option: class {}});
+    await open();
+    assert.equal(submit.disabled, true);
+    fields.system_id.value = "vm";
+    fields.terms_accepted.checked = true;
+    formEvents.change();
+    assert.equal(submit.disabled, true);
+    fields.terms_accepted.checked = false;
+    fields.confirmed.checked = true;
+    formEvents.change();
+    assert.equal(submit.disabled, true);
+    fields.terms_accepted.checked = true;
+    formEvents.change();
+    assert.equal(submit.disabled, false);
+    await open();
+    assert.equal(fields.terms_accepted.checked, false);
+    assert.equal(submit.disabled, true);
+});

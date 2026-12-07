@@ -11,13 +11,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from starlette.datastructures import UploadFile
 
 from test_acquisition import csrf, login
 from test_smoke import create_admin
 
-from app import joesandbox
+from app import joesandbox, main
 from app.config import settings
 from app.database import SessionLocal, initialize_schema
 from app.features import JOESANDBOX, feature_state
@@ -25,7 +26,7 @@ from app.main import app
 from app.models import AuditEvent, FeatureSettings, JoeSandboxSubmission, Role, StoredFile, User
 from app.rbac import USER_ROLE
 from app.security import hash_password
-from app.storage import resolve_storage_file, save_upload
+from app.storage import resolve_storage_file, save_upload, verified_original
 
 
 API = "https://jbxcloud.joesecurity.org/api"
@@ -42,6 +43,13 @@ def transport(monkeypatch):
 
     def mock(request):
         requests.append(request)
+        if request.url.path.endswith("/submission/new"):
+            result = state["submit"]
+            if isinstance(result, Exception):
+                raise result
+            return result
+        if request.url.path.endswith("/submission/info"):
+            return httpx.Response(200, json={"data": state["info"]})
         if state.get("error"):
             raise state["error"]
         return httpx.Response(state.get("status", 200), json={
@@ -106,7 +114,7 @@ def test_connection_and_encrypted_persistent_settings(transport, monkeypatch):
         assert not any(KEY in detail or CANDIDATE in detail for detail in details)
 
 
-def test_file_dialog_authorization_and_history(transport):
+def test_file_dialog_authorization_and_history(transport, monkeypatch, caplog):
     state, requests = transport
     payload = b"Harmless DropZone fixture."
     with TestClient(app) as client:
@@ -133,6 +141,9 @@ def test_file_dialog_authorization_and_history(transport):
         assert "<dialog" in page.text
         assert "Submit to JoeSandbox" in page.text
         assert "I am authorized to disclose this file" in page.text
+        assert '<input type="checkbox" name="terms_accepted" value="yes" required>' in page.text
+        terms_url = "https://jbxcloud.joesecurity.org/download/termsandconditions.pdf"
+        assert f'href="{terms_url}" target="_blank" rel="noopener noreferrer"' in page.text
         assert client.get(systems).json() == {"systems": [
             {"id": "custom-system", "name": "Custom System"},
             {"id": "second-system", "name": "second-system"},
@@ -140,41 +151,119 @@ def test_file_dialog_authorization_and_history(transport):
         form = {"csrf_token": csrf(page), "system_id": "custom-system"}
         assert client.post(submit, data=form).status_code == 422
         form["confirmed"] = "yes"
+        before = len(requests)
+        for value in ({}, {"terms_accepted": "no"}):
+            response = client.post(submit, data={**form, **value})
+            assert response.status_code == 422
+            assert "Accept the JoeSandbox Terms and Conditions" in response.json()["detail"]
+        assert len(requests) == before
+        with SessionLocal() as db:
+            assert db.scalar(select(AuditEvent).where(
+                AuditEvent.file_id == file_id, AuditEvent.event_type == "JOESANDBOX_TERMS_ACCEPTED",
+            )) is None
+        form["terms_accepted"] = "yes"
+        assert "Reopen the submission dialog" in client.post(submit, data=form).json()["detail"]
+        assert len(requests) == before
+        form["terms_document"] = terms_url
         assert client.post(submit, data={**form, "system_id": "missing"}).json()["code"] == "invalid_system"
-        failure = client.post(submit, data=form)
-        assert failure.status_code == 503
-        assert failure.json()["code"] == "submission_unavailable"
         assert all(request.url.path == "/api/v2/server/systems" for request in requests)
-        assert all(payload not in request.content for request in requests)
+        with SessionLocal() as db:
+            path = resolve_storage_file(db.get(StoredFile, file_id).stored_filename)
+        original_storage = path.read_bytes()
+        path.write_bytes(b"corrupt fixture")
+        assert client.post(submit, data=form).json()["code"] == "artifact_integrity"
+        assert all(request.url.path.endswith("/server/systems") for request in requests)
+        path.write_bytes(original_storage)
+
+        state["submit"] = httpx.Response(429, json={"errors": [{"code": 7, "message": KEY}]})
+        assert client.post(submit, data=form).json()["code"] == "quota_or_rate_limit"
+        state["submit"] = httpx.Response(
+            415, headers={"Content-Type": "text/html; charset=utf-8", "X-Request-ID": "req-fixture-415"},
+            text=f"<html>proxy rejected the request: {KEY}</html>",
+        )
+        rejected = client.post(submit, data=form)
+        assert rejected.json()["message"] == "JoeSandbox rejected the submission (HTTP 415)."
+        assert "http_status=415 provider_error_code=- content_type=text/html response_json=invalid" in caplog.text
+        assert "errors_array=unknown provider_request_id=req-fixture-415" in caplog.text
+        assert KEY not in caplog.text and KEY not in rejected.text
+        state["submit"] = httpx.ReadTimeout("fixture upload timeout")
+        before = len(requests)
+        failure = client.post(submit, data=form)
+        assert failure.status_code == 504
+        assert failure.json()["code"] == "submission_outcome_uncertain"
+        assert len(requests) == before + 2
+        with SessionLocal() as db:
+            assert list(db.scalars(select(JoeSandboxSubmission))) == []
+
+        original_audit = main.record_event
+
+        def fail_confirmation(db, request, event_type, **kwargs):
+            if event_type == "JOESANDBOX_SUBMISSION_CONFIRMED":
+                db.flush()
+                raise SQLAlchemyError("simulated confirmation commit failure")
+            return original_audit(db, request, event_type, **kwargs)
+
+        state["submit"] = httpx.Response(200, json={"data": {"submission_id": "not-saved"}})
+        with monkeypatch.context() as changes:
+            changes.setattr(main, "record_event", fail_confirmation)
+            failed_save = client.post(submit, data=form)
+        assert failed_save.status_code == 500
+        assert failed_save.json()["code"] == "submission_not_saved"
+        assert "not-saved" in failed_save.json()["message"]
+        with SessionLocal() as db:
+            assert list(db.scalars(select(JoeSandboxSubmission))) == []
+
+        for submission_id in ("submission-1001", "submission-1002", "1003"):
+            state["submit"] = httpx.Response(200, json={"data": {"submission_id": submission_id}})
+            accepted = client.post(submit, data=form)
+            assert accepted.status_code == 201, accepted.text
+            assert accepted.json()["submission_id"] == submission_id
+        multipart = requests[-1].content
+        assert requests[-1].url.path == "/api/v2/submission/new"
+        assert b'name="systems[]"' in multipart and b"custom-system" in multipart
+        assert b'name="sample"; filename="joe.txt"' in multipart
+        assert b'name="accept-tac"\r\n\r\n1\r\n' in multipart
+        with SessionLocal() as db:
+            acceptance = db.scalar(select(AuditEvent).where(
+                AuditEvent.file_id == file_id, AuditEvent.event_type == "JOESANDBOX_TERMS_ACCEPTED",
+            ))
+            assert acceptance.username == "tester"
+            assert acceptance.detail == terms_url
+        assert payload in multipart and KEY.encode() in multipart
+        assert path.read_bytes() == original_storage
+
+        with SessionLocal() as db:
+            rows = list(db.scalars(select(JoeSandboxSubmission)))
+            assert len(rows) == 3
+            assert all(row.state == "confirmed" and row.username == "tester" and row.file_id == file_id for row in rows)
+            assert all(row.system_id == "custom-system" and row.system_name == "Custom System" for row in rows)
+            row = next(row for row in rows if row.submission_id == "submission-1001")
+            refresh = f"{submit}/{row.id}/refresh"
+
+        assert 'Refresh analysis' in client.get(detail).text
+        state["info"] = {"submission_id": "unrelated", "analyses": []}
+        assert client.post(refresh, data=form).json()["code"] == "provider_response"
+        state["info"] = {"submission_id": "submission-1001", "analyses": []}
+        assert "<td>Pending</td>" in client.post(refresh, data=form).text
+        assert parse_qs(requests[-1].content.decode()) == {
+            "apikey": [KEY], "submission_id": ["submission-1001"], "include-reverser-analyses": ["0"],
+        }
+        assert save(client, api_url=API).status_code == 200
+        state["info"]["analyses"] = [
+            {"webid": "1002", "analysisid": "5002", "runs": [{"system": "second-system"}]},
+            {"webid": "1001", "analysisid": "5001", "runs": [{"system": "custom-system"}]},
+        ]
+        refreshed = client.post(refresh, data=form)
+        assert 'href="https://jbxcloud.joesecurity.org/analysis/5001"' in refreshed.text
+        assert "<td>1001</td>" in refreshed.text
+        assert "<td>5001</td>" not in refreshed.text
+        assert save(client, enabled="on", api_url=API).status_code == 200
 
         state["error"] = httpx.ReadTimeout("internal provider details")
         failure = client.post(submit, data=form)
         assert failure.status_code == 504
         assert failure.json()["code"] == "timeout"
         assert "internal provider details" not in failure.text
-        with SessionLocal() as db:
-            assert list(db.scalars(select(JoeSandboxSubmission))) == []
-            metadata = dict(
-                file_id=file_id, system_id="custom-system", system_name="Custom System",
-                username="tester", api_url=API, credential=KEY,
-            )
-            records = [
-                joesandbox.record_confirmed_submission(
-                    db, httpx.Response(200, json={"data": {"submission_id": "submission-1001"}}), **metadata,
-                    analysis_id=1001, analysis_url="https://jbxcloud.joesecurity.org/analysis/1001/0/html",
-                ),
-                joesandbox.record_confirmed_submission(
-                    db, httpx.Response(200, json={"data": {"submission_id": "submission-1002"}}), **metadata,
-                    analysis_id=1002, analysis_url="https://outside.example/analysis/1002",
-                ),
-                joesandbox.record_confirmed_submission(db, httpx.Response(200, json={"data": {"submission_id": 1003}}), **metadata),
-            ]
-            assert records[0].analysis_url.endswith("/analysis/1001/0/html")
-            assert records[1].analysis_url == ""
-            assert records[2].analysis_id == records[2].analysis_url == ""
-            assert all(record.state == "confirmed" for record in records)
-            db.commit()
-
         assert save(client, api_url=API).status_code == 200
 
     with TestClient(app) as client:
@@ -182,13 +271,14 @@ def test_file_dialog_authorization_and_history(transport):
         page = client.get(detail)
         assert "data-joesandbox-open" not in page.text
         assert "submission-1001" in page.text and "submission-1002" in page.text
-        assert "<td>1001</td>" in page.text and "<td>1002</td>" in page.text
+        assert "<td>1001</td>" in page.text
         assert "<td>1003</td>" in page.text and "<td>Pending</td>" in page.text
         assert KEY not in page.text
-        assert 'href="https://jbxcloud.joesecurity.org/analysis/1001/0/html" target="_blank"' in page.text
+        assert 'href="https://jbxcloud.joesecurity.org/analysis/5001" target="_blank"' in page.text
         assert "outside.example" not in page.text
         assert client.get(systems).status_code == 403
         assert client.post(submit, data=form).status_code == 403
+        assert client.post(refresh, data=form).status_code == 403
         assert client.post(SETTINGS).status_code == 403
         assert client.get(f"{detail}/download").status_code == 200
         assert client.post(f"{detail}/delete", data={"csrf_token": csrf(page)}, follow_redirects=False).status_code == 303
@@ -265,6 +355,98 @@ def test_unconfirmed_responses_do_not_stage_records(response, expected):
     assert KEY not in str(caught.value)
 
 
+@pytest.mark.parametrize(("status", "code", "description"), [
+    (400, 12, ""),
+    (404, 8, " Unknown endpoint."),
+    (405, None, ""),
+    (413, None, ""),
+    (415, None, ""),
+    (422, 3, " Invalid parameter."),
+])
+def test_submission_rejection_diagnostics(status, code, description, caplog):
+    response = httpx.Response(status, json={"errors": [{"code": code, "message": KEY}]},
+                              headers={"X-Correlation-ID": "corr-test-123"})
+    suffix = f", provider error code {code}" if code is not None else ""
+    with pytest.raises(joesandbox.JoeSandboxError) as caught:
+        joesandbox._confirmed_submission_id(response, KEY)
+
+    assert caught.value.code == "submission_rejected"
+    assert str(caught.value) == f"JoeSandbox rejected the submission (HTTP {status}{suffix}).{description}"
+    assert f"http_status={status} provider_error_code={code if code is not None else '-'}" in caplog.text
+    assert "content_type=application/json response_json=valid errors_array=true" in caplog.text
+    assert "provider_request_id=corr-test-123" in caplog.text
+    assert KEY not in caplog.text
+
+
+def test_rejection_omits_sensitive_or_malformed_fields(caplog):
+    response = httpx.Response(
+        400,
+        json={"errors": {"code": KEY}, "authorization": "Bearer sensitive"},
+        headers={"Content-Type": f"text/{KEY}", "X-Request-ID": f"req-{KEY}", "Authorization": "Bearer sensitive"},
+    )
+    with pytest.raises(joesandbox.JoeSandboxError, match=r"HTTP 400\)"):
+        joesandbox._confirmed_submission_id(response, KEY)
+    assert "provider_error_code=- content_type=other response_json=valid errors_array=false provider_request_id=-" in caplog.text
+    assert KEY not in caplog.text and "Bearer sensitive" not in caplog.text
+
+
+@pytest.mark.parametrize("code", [True, "4", "fixture-secret", 1.5, 1000000])
+def test_rejection_omits_invalid_codes(code, caplog):
+    response = httpx.Response(400, json={"errors": [{"code": code}]})
+    with pytest.raises(joesandbox.JoeSandboxError) as caught:
+        joesandbox._confirmed_submission_id(response, KEY)
+    assert caught.value.code == "submission_rejected"
+    assert "provider error code" not in str(caught.value)
+    assert "provider_error_code=-" in caplog.text
+
+@pytest.mark.parametrize(("provider_message", "expected", "hidden_values"), [
+    ("The selected system does not accept this sample type.", "The selected system does not accept this sample type.", ()),
+    (None, "", ()),
+    ({"message": "nested-sensitive-value"}, "", ("nested-sensitive-value",)),
+    (["list-sensitive-value"], "", ("list-sensitive-value",)),
+    (f"Rejected the supplied value {KEY.upper()}.", "Rejected the supplied value [redacted]", (KEY.upper(),)),
+    ("Rejected. Archive password: this is a sensitive password", "Rejected. [redacted]", ("this is a sensitive password",)),
+    ("Rejected. File path: /private/user documents/sample", "Rejected. [redacted]", ("/private/user documents/sample",)),
+    (r"Cannot open C:\Private Documents\sample", "", ("Private Documents",)),
+    ("Rejected. Authorization: Bearer another-sensitive-value", "Rejected. [redacted]", ("another-sensitive-value",)),
+    ("Rejected. User email is analyst@example.test", "Rejected. [redacted]", ("analyst@example.test",)),
+    ("Rejected.\x00\r\nCheck the system.\u202e", "Rejected. Check the system.", ()),
+])
+def test_provider_error_message_diagnostics(provider_message, expected, hidden_values, caplog):
+    error = {"code": 1}
+    if provider_message is not None:
+        error["message"] = provider_message
+    response = httpx.Response(400, json={"errors": [error, {"message": "ignore-other-errors"}]})
+    with pytest.raises(joesandbox.JoeSandboxError) as caught:
+        joesandbox._confirmed_submission_id(response, KEY)
+
+    assert caught.value.code == "submission_rejected"
+    prefix = "JoeSandbox rejected the submission (HTTP 400, provider error code 1)."
+    assert str(caught.value) == (f"{prefix} {expected}" if expected else prefix)
+    if expected:
+        assert f"provider_error_message={expected!r}" in caplog.text
+    for hidden in (*hidden_values, "ignore-other-errors", "\r", "\x00", "\u202e"):
+        assert hidden not in caplog.text and hidden not in str(caught.value)
+
+
+def test_provider_error_message_length_is_bounded(caplog):
+    long_message = "Submission could not be accepted. " * 100
+    response = httpx.Response(400, json={"errors": [{"code": 1, "message": long_message}]})
+    with pytest.raises(joesandbox.JoeSandboxError) as caught:
+        joesandbox._confirmed_submission_id(response, KEY)
+    description = str(caught.value).split("code 1). ", 1)[1]
+    assert len(description) <= joesandbox.PROVIDER_MESSAGE_LIMIT
+    assert description.endswith("…")
+    assert f"provider_error_message={description!r}" in caplog.text
+    assert long_message not in caplog.text
+
+
+def test_success_returns_submission_id_without_rejection_log(caplog):
+    response = httpx.Response(200, json={"data": {"submission_id": "submission-1001"}})
+    assert joesandbox._confirmed_submission_id(response, KEY) == "submission-1001"
+    assert not caplog.records
+
+
 def test_submission_id_migration_preserves_history(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
     with engine.begin() as connection:
@@ -276,7 +458,8 @@ def test_submission_id_migration_preserves_history(tmp_path):
     initialize_schema(engine)
     with engine.connect() as connection:
         columns = inspect(connection).get_columns("joesandbox_submissions")
-        assert next(column for column in columns if column["name"] == "submission_id")["nullable"]
+        by_name = {column["name"]: column for column in columns}
+        assert by_name["submission_id"]["nullable"] and by_name["service_url"]["nullable"]
         assert connection.exec_driver_sql(
             "SELECT id, analysis_id, submission_id FROM joesandbox_submissions"
         ).one() == ("old", "1001", None)
@@ -322,13 +505,19 @@ def test_original_artifact_storage_integrity(monkeypatch, tmp_path, protect, art
         with pyzipper.AESZipFile(path) as archive:
             assert archive.namelist() == [filename]
             assert archive.infolist()[0].flag_bits & 1
-            original_bytes = archive.read(filename, pwd=stored.archive_password.encode())
-    else:
-        original_bytes = before
-
+    with verified_original(stored) as snapshot:
+        original_bytes = snapshot.read()
     assert original_bytes == source
     assert all(
         getattr(stored, algorithm) == hashlib.new(algorithm, original_bytes, usedforsecurity=False).hexdigest()
         for algorithm in ("md5", "sha1", "sha256")
     )
     assert path.read_bytes() == before
+
+
+def test_terms_prompt_applies_to_cloud_and_explicit_custom_hosts(monkeypatch):
+    monkeypatch.setattr(settings, "joesandbox_accept_terms", False)
+    assert joesandbox.submission_terms_url("https://www.joesandbox.com/api") == "https://www.joesandbox.com/tandc"
+    assert joesandbox.submission_terms_url(SECOND_API) is None
+    monkeypatch.setattr(settings, "joesandbox_accept_terms", True)
+    assert joesandbox.submission_terms_url(SECOND_API) == joesandbox.submission_terms_url(API)

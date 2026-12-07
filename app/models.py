@@ -193,6 +193,7 @@ class JoeSandboxSubmission(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     file_id: Mapped[str] = mapped_column(ForeignKey("files.id", ondelete="CASCADE"), index=True)
     submission_id: Mapped[str | None] = mapped_column(String(128))
+    service_url: Mapped[str | None] = mapped_column(Text)
     analysis_id: Mapped[str] = mapped_column(String(64))
     system_id: Mapped[str] = mapped_column(String(256))
     system_name: Mapped[str] = mapped_column(String(512))

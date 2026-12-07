@@ -44,3 +44,7 @@ def initialize_schema(bind=engine) -> None:
             connection.exec_driver_sql(
                 "ALTER TABLE joesandbox_submissions ADD COLUMN submission_id VARCHAR(128)"
             )
+        if not any(column["name"] == "service_url" for column in columns):
+            connection.exec_driver_sql(
+                "ALTER TABLE joesandbox_submissions ADD COLUMN service_url TEXT"
+            )

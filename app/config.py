@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     virustotal_queue_limit: int = Field(default=16, ge=1, le=128)
     virustotal_disk_reserve_bytes: int = Field(default=256 * 1024 * 1024, ge=0)
 
+    joesandbox_accept_terms: bool = False
     joesandbox_allowed_api_urls: str = "https://jbxcloud.joesecurity.org/api"
 
     session_secret: str = "CHANGE-ME-WITH-A-RANDOM-SECRET"

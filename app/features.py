@@ -101,7 +101,7 @@ FEATURES = {
     JOESANDBOX: FeatureDefinition(
         JOESANDBOX,
         "JoeSandbox Submissions",
-        "Discover analysis systems on your JoeSandbox service. File submission is currently unavailable.",
+        "Submit files for analysis on your configured JoeSandbox service.",
         "A JoeSandbox API key for the configured service.",
         "components/joesandbox_options.html",
         JoeSandboxOptions,
