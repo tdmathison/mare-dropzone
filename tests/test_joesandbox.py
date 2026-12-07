@@ -474,6 +474,10 @@ def test_submission_id_migration_preserves_history(tmp_path):
             "CREATE TABLE joesandbox_submissions (id VARCHAR(36) PRIMARY KEY, analysis_id VARCHAR(64) NOT NULL)"
         )
         connection.exec_driver_sql("INSERT INTO joesandbox_submissions VALUES ('old', '1001')")
+        connection.exec_driver_sql(
+            "CREATE TABLE files (id VARCHAR(36) PRIMARY KEY, download_token VARCHAR(128) NOT NULL)"
+        )
+        connection.exec_driver_sql("INSERT INTO files VALUES ('legacy-file', 'old-download-token')")
     initialize_schema(engine)
     initialize_schema(engine)
     with engine.connect() as connection:
@@ -483,6 +487,11 @@ def test_submission_id_migration_preserves_history(tmp_path):
         assert connection.exec_driver_sql(
             "SELECT id, analysis_id, submission_id FROM joesandbox_submissions"
         ).one() == ("old", "1001", None)
+        assert connection.exec_driver_sql(
+            "SELECT download_token, details_token FROM files"
+        ).one() == ("old-download-token", None)
+        assert any(index["name"] == "ix_files_details_token" and index["unique"]
+                   for index in inspect(connection).get_indexes("files"))
     engine.dispose()
 
 
@@ -650,3 +659,100 @@ def test_dashboard_and_files_share_details_and_confirmed_submission_counts():
                 f"/admin/files/{file_id}/delete", data={"csrf_token": csrf(detail)},
                 follow_redirects=False,
             ).status_code == 303
+
+
+def test_anonymous_joesandbox_is_opt_in_file_specific_and_bounded(transport):
+    from test_private_file_details import private_link
+
+    provider, requests = transport
+    terms = "https://jbxcloud.joesecurity.org/download/termsandconditions.pdf"
+    with TestClient(app) as client:
+        create_admin()
+        login(client)
+        assert save(client, enabled="on", api_url=API, credential=KEY).status_code == 200
+        assert "Allow anonymous JoeSandbox access" in client.get("/account/features").text
+        with SessionLocal() as db:
+            assert not feature_state(db, JOESANDBOX).options.allow_anonymous
+
+        client.cookies.clear()
+        upload_form = {"csrf_token": csrf(client.get("/"))}
+        upload = client.post("/upload", data=upload_form, files={"sample": ("before-opt-in.txt", b"Harmless fixture")})
+        first_details = private_link(upload, "file-details-url")
+        first_download = private_link(upload, "download-url")
+        assert "data-joesandbox-open" not in upload.text
+        assert "data-joesandbox-open" not in client.get(first_details).text
+        assert client.get(f"{first_details}/joesandbox/systems").status_code == 403
+        assert client.post(SETTINGS, data={"allow_anonymous": "on"}).status_code == 401
+        assert not requests
+
+        login(client)
+        assert save(client, enabled="on", api_url=API, allow_anonymous="on").status_code == 200
+        with SessionLocal() as db:
+            assert feature_state(db, JOESANDBOX).options.allow_anonymous
+
+    with TestClient(app) as client:
+        details = client.get(first_details)
+        assert details.status_code == 200
+        assert details.text.count("data-joesandbox-dialog") == 1
+        assert f'action="{first_details.removeprefix("http://testserver")}/joesandbox"' in details.text
+        assert "data-file-delete" not in details.text and "data-joesandbox-history" not in details.text
+        assert KEY not in details.text
+        assert client.get("/admin/files", follow_redirects=False).status_code == 303
+        assert client.get("/admin", follow_redirects=False).status_code == 303
+
+        other_uploads = [
+            client.post("/upload", data={"csrf_token": csrf(client.get("/"))},
+                        files={"sample": (name, b"Other harmless fixture")})
+            for name in ("second-opt-in.txt", "third-opt-in.txt")
+        ]
+        assert all("data-joesandbox-open" in page.text and KEY not in page.text for page in other_uploads)
+        second_details, third_details = [private_link(page, "file-details-url") for page in other_uploads]
+        with SessionLocal() as db:
+            first_id = db.scalar(select(StoredFile.id).where(StoredFile.original_filename == "before-opt-in.txt"))
+            second_id = db.scalar(select(StoredFile.id).where(StoredFile.original_filename == "second-opt-in.txt"))
+
+        submit = f"{first_details}/joesandbox"
+        systems = f"{submit}/systems"
+        form = {"csrf_token": csrf(details), "system_id": "custom-system", "file_id": second_id}
+        assert client.get(systems).status_code == 403
+        assert client.get(f"{first_download.replace('/d/', '/f/')}/joesandbox/systems",
+                          headers={"X-CSRF-Token": form["csrf_token"]}).status_code == 404
+        assert client.post(f"/f/{first_id}/joesandbox", data=form).status_code == 404
+        assert client.post(f"{first_details}/{second_id}/joesandbox", data=form).status_code == 404
+        assert client.get(systems, headers={"X-CSRF-Token": form["csrf_token"]}).status_code == 200
+        assert client.post(submit, data={**form, "csrf_token": "incorrect"}).status_code == 403
+        assert client.post(submit, data=form).status_code == 422
+        form["confirmed"] = "yes"
+        assert client.post(submit, data=form).status_code == 422
+        form.update(terms_accepted="yes", terms_document=terms)
+
+        provider["submit"] = httpx.Response(200, json={"data": {"submission_id": "anonymous-1001"}})
+        response = client.post(submit, data=form)
+        assert response.status_code == 201
+        assert KEY not in response.text
+        before = len(requests)
+        assert client.post(submit, data=form).status_code == 409
+        assert len(requests) == before
+        assert "data-joesandbox-open" not in client.get(first_details).text
+        assert "anonymous-1001" not in client.get(first_details).text
+        with SessionLocal() as db:
+            row = db.scalar(select(JoeSandboxSubmission).where(JoeSandboxSubmission.submission_id == "anonymous-1001"))
+            assert row.file_id == first_id and row.username == "anonymous"
+            assert db.scalar(select(AuditEvent).where(
+                AuditEvent.event_type == "JOESANDBOX_ANONYMOUS_SUBMISSION_ATTEMPT", AuditEvent.file_id == first_id,
+            )).username == "anonymous"
+
+        provider["submit"] = httpx.ReadTimeout("uncertain anonymous operation")
+        assert client.post(f"{second_details}/joesandbox", data=form).json()["code"] == "submission_outcome_uncertain"
+        before = len(requests)
+        assert client.post(f"{second_details}/joesandbox", data=form).status_code == 409
+        assert client.post(f"{third_details}/joesandbox", data=form).status_code == 429
+        assert len(requests) == before
+
+        login(client)
+        assert client.post(f"{third_details}/joesandbox", data=form).status_code == 403
+        assert save(client, enabled="on", api_url=API).status_code == 200
+        client.cookies.clear()
+        assert client.get(third_details).status_code == 200
+        assert "data-joesandbox-open" not in client.get(third_details).text
+        assert client.post(f"{third_details}/joesandbox", data=form).status_code == 403

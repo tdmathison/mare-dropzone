@@ -48,3 +48,9 @@ def initialize_schema(bind=engine) -> None:
             connection.exec_driver_sql(
                 "ALTER TABLE joesandbox_submissions ADD COLUMN service_url TEXT"
             )
+        files_columns = inspect(connection).get_columns("files")
+        if not any(column["name"] == "details_token" for column in files_columns):
+            connection.exec_driver_sql("ALTER TABLE files ADD COLUMN details_token VARCHAR(128)")
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_files_details_token ON files (details_token)"
+        )

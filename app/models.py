@@ -1,3 +1,4 @@
+from secrets import token_urlsafe
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -28,6 +29,9 @@ class StoredFile(Base):
 
     download_token: Mapped[str] = mapped_column(
         String(128), unique=True, index=True, nullable=False
+    )
+    details_token: Mapped[str | None] = mapped_column(
+        String(128), unique=True, index=True, default=lambda: token_urlsafe(32),
     )
     is_archived: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     archive_password: Mapped[str | None] = mapped_column(String(255), nullable=True)

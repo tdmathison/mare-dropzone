@@ -87,6 +87,7 @@ test("JoeSandbox dialog opens and updates file history without navigating", asyn
     };
     const form = {
         action,
+        hasAttribute: () => false,
         elements: {namedItem: name => fields[name] ?? null},
         querySelector: selector => selector === "[type=submit]" ? submit : {},
         addEventListener: (event, handler) => { formEvents[event] = handler; },
@@ -184,4 +185,29 @@ test("shared Delete action confirms once and cancels the POST when declined", ()
     listeners[0](event);
     assert.equal(prompts, 2);
     assert.equal(prevented, 1);
+});
+
+test("private file links copy independently", async () => {
+    const listeners = {};
+    const hrefs = {
+        "download-url": "https://dropzone.example/d/download-capability",
+        "file-details-url": "https://dropzone.example/f/details-capability",
+    };
+    const copied = [];
+    const document = {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: (type, listener) => { listeners[type] = listener; },
+        getElementById: id => ({href: hrefs[id]}),
+    };
+    const source = fs.readFileSync(path.join(__dirname, "../app/static/js/dropzone.js"), "utf8");
+    vm.runInNewContext(source, {
+        document, window: {isSecureContext: true, setTimeout: callback => callback()},
+        navigator: {clipboard: {writeText: async url => { copied.push(url); }}},
+    });
+    for (const id of Object.keys(hrefs)) {
+        const button = {dataset: {copyTarget: id}, textContent: "COPY", classList: {add() {}, remove() {}}};
+        await listeners.click({target: {closest: () => button}});
+    }
+    assert.deepEqual(copied, Object.values(hrefs));
 });

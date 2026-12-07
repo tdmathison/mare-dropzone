@@ -16,14 +16,18 @@
     {% endif %}
 
     <dl class="metadata">
+        {% if not private_file_view %}
         <dt>Object ID</dt>
         <dd class="hash">{{ file.id }}</dd>
+        {% endif %}
 
         <dt>Filename</dt>
         <dd>{{ file.original_filename }}</dd>
 
+        {% if not private_file_view %}
         <dt>Stored name</dt>
         <dd class="hash">{{ file.stored_filename }}</dd>
+        {% endif %}
 
         <dt>Size</dt>
         <dd>{{ file.size }} bytes ({{ "%.2f"|format(file.size / 1048576) }} MiB)</dd>
@@ -51,15 +55,13 @@
         <dt>SHA-256</dt>
         <dd class="hash">{{ file.sha256 }}</dd>
 
-        <dt>Private URL</dt>
-        <dd class="link-copy-row">
-            <a id="admin-download-url" class="hash link-copy-value" href="{{ download_url }}">{{ download_url }}</a>
-            <button class="copy-button" type="button" data-copy-target="admin-download-url">COPY</button>
-        </dd>
+        {% include "components/private_file_links.html" %}
     </dl>
 
     {% include "components/file_actions.html" %}
 </section>
 {% include "components/joesandbox_dialog.html" %}
+{% if file_manage %}
 {% include "components/joesandbox_history.html" %}
+{% endif %}
 {% endblock %}

@@ -38,6 +38,7 @@ class VirusTotalOptions(BaseModel):
 
 class JoeSandboxOptions(BaseModel):
     api_url: str = ""
+    allow_anonymous: bool = False
 
     @field_validator("api_url")
     @classmethod
@@ -108,6 +109,7 @@ FEATURES = {
         lambda: False,
         lambda: SecretStr(""),
         can_test=True,
+        audited_toggles=(("allow_anonymous", "ANONYMOUS_ACCESS"),),
     ),
     VIRUSTOTAL: FeatureDefinition(
         VIRUSTOTAL,

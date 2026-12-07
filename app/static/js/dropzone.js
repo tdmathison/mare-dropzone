@@ -125,7 +125,11 @@ if (joeDialog) {
         status.textContent = "Loading analysis systems…";
         joeDialog.showModal();
         try {
-            const response = await fetch(form.action + "/systems", {signal: controller.signal});
+            const options = {signal: controller.signal};
+            if (form.hasAttribute("data-joesandbox-anonymous")) {
+                options.headers = {"X-CSRF-Token": form.elements.namedItem("csrf_token").value};
+            }
+            const response = await fetch(form.action + "/systems", options);
             const result = await response.json();
             if (controller.signal.aborted) return;
             if (!response.ok) {
@@ -159,6 +163,10 @@ if (joeDialog) {
             if (response.status === 201 && result.submission_id) {
                 try {
                     const history = document.querySelector("[data-joesandbox-history]");
+                    if (!history) {
+                        status.textContent = result.message;
+                        return;
+                    }
                     const details = await fetch(history.dataset.joesandboxHistory);
                     if (!details.ok) throw new Error("File details were unavailable");
                     replaceJoeSandboxHistory(await details.text());
