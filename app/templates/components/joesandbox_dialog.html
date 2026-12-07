@@ -1,0 +1,31 @@
+{% if joesandbox_action %}
+<dialog class="panel auth-panel" aria-labelledby="joesandbox-title" data-joesandbox-dialog>
+    <h2 id="joesandbox-title">Submit to JoeSandbox</h2>
+    <p>{{ file.original_filename }} · {{ file.size }} bytes</p>
+    <p>Submitting discloses the original file to the configured JoeSandbox service under the organization's external disclosure policy.</p>
+    <form action="/admin/files/{{ file.id }}/joesandbox" method="post" data-joesandbox-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>
+            Analysis system
+            <select name="system_id" required disabled></select>
+        </label>
+        <p role="status" data-joesandbox-status></p>
+        <label class="toggle-row">
+            <input type="checkbox" name="confirmed" value="yes" required>
+            <span>I am authorized to disclose this file to JoeSandbox.</span>
+        </label>
+        {% if joesandbox_terms_url %}
+        <input type="hidden" name="terms_document" value="{{ joesandbox_terms_url }}">
+        <p class="form-note">If JoeSandbox prompts you to sign in, use your JoeSandbox account to review the terms.</p>
+        <label class="toggle-row">
+            <input type="checkbox" name="terms_accepted" value="yes" required>
+            <span>I accept the JoeSandbox <a href="{{ joesandbox_terms_url }}" target="_blank" rel="noopener noreferrer">Terms and Conditions</a> for this submission.</span>
+        </label>
+        {% endif %}
+        <div class="action-row">
+            <button type="submit" disabled>Submit Analysis</button>
+            <button type="button" class="button-secondary" data-joesandbox-cancel>Cancel</button>
+        </div>
+    </form>
+</dialog>
+{% endif %}

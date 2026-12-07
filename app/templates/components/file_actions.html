@@ -1,0 +1,24 @@
+<div class="action-row">
+    {% if file_present %}
+    {% if file_manage %}
+    <a class="button-secondary" href="/admin/files/{{ file.id }}/download">DOWNLOAD</a>
+    {% else %}
+    <a class="button-secondary" href="{{ download_url }}">DOWNLOAD</a>
+    {% endif %}
+    {% endif %}
+
+    {% if file_manage %}
+    <form
+        class="inline-form"
+        action="/admin/files/{{ file.id }}/delete"
+        method="post"
+        data-file-delete
+    >
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button-danger" type="submit">DELETE</button>
+    </form>
+    {% endif %}
+    {% if joesandbox_action %}
+    <button type="button" class="button-secondary" data-joesandbox-open>Submit to JoeSandbox</button>
+    {% endif %}
+</div>

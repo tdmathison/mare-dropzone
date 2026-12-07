@@ -1,0 +1,7 @@
+{% set submission_count = submission_counts.get(file.id, 0) %}
+{% if submission_count %}
+{% set submission_summary = submission_count ~ " JoeSandbox submission" ~ ("s" if submission_count != 1 else "") %}
+{% endif %}
+<td>
+    <a class="small-action" href="/admin/files/{{ file.id }}"{% if submission_count %} title="{{ submission_summary }}" aria-label="Details, {{ submission_summary }}"{% endif %}>DETAILS</a>
+</td>

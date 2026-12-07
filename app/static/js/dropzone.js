@@ -90,6 +90,15 @@ document.querySelectorAll("[data-feature-test-url]").forEach((button) => {
     });
 });
 
+function replaceJoeSandboxHistory(html) {
+    const current = document.querySelector("[data-joesandbox-history]");
+    const updated = new DOMParser().parseFromString(html, "text/html").querySelector("[data-joesandbox-history]");
+    if (!current || !updated || current.dataset.joesandboxHistory !== updated.dataset.joesandboxHistory) {
+        throw new Error("JoeSandbox history was unavailable");
+    }
+    current.replaceWith(updated);
+}
+
 const joeDialog = document.querySelector("[data-joesandbox-dialog]");
 if (joeDialog) {
     const form = joeDialog.querySelector("[data-joesandbox-form]");
@@ -148,7 +157,15 @@ if (joeDialog) {
             const response = await fetch(form.action, {method: "POST", body: new FormData(form)});
             const result = await response.json();
             if (response.status === 201 && result.submission_id) {
-                window.location.reload();
+                try {
+                    const history = document.querySelector("[data-joesandbox-history]");
+                    const details = await fetch(history.dataset.joesandboxHistory);
+                    if (!details.ok) throw new Error("File details were unavailable");
+                    replaceJoeSandboxHistory(await details.text());
+                    joeDialog.close();
+                } catch {
+                    status.textContent = "JoeSandbox accepted the submission. Open File Details to view its history.";
+                }
                 return;
             }
             status.textContent = result.message || result.detail || "DropZone could not confirm the submission.";
@@ -163,6 +180,10 @@ if (joeDialog) {
 
 document.addEventListener("submit", async (event) => {
     const form = event.target;
+    if (form.matches("[data-file-delete]")) {
+        if (!window.confirm("Permanently delete this DropZone file?")) event.preventDefault();
+        return;
+    }
     if (!form.matches("[data-joesandbox-refresh]")) return;
     event.preventDefault();
     const button = form.querySelector("button");
@@ -173,7 +194,7 @@ document.addEventListener("submit", async (event) => {
     try {
         const response = await fetch(form.action, {method: "POST", body: new FormData(form)});
         if (response.redirected && response.ok) {
-            window.location.reload();
+            replaceJoeSandboxHistory(await response.text());
             return;
         }
         const result = await response.json();

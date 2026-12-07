@@ -68,7 +68,7 @@ for (const [feature, apiUrl] of [
     });
 }
 
-test("JoeSandbox dialog requires system selection, disclosure, and fresh terms acceptance", async () => {
+test("JoeSandbox dialog opens and updates file history without navigating", async () => {
     const fields = {
         system_id: {value: "", disabled: true, replaceChildren() {}, add() {}},
         confirmed: {checked: false},
@@ -76,7 +76,17 @@ test("JoeSandbox dialog requires system selection, disclosure, and fresh terms a
     };
     const submit = {disabled: true};
     const formEvents = {};
+    const action = "/admin/files/fixture/joesandbox";
+    const historyURL = "/admin/files/fixture";
+    let showCount = 0;
+    let closeCount = 0;
+    let replaceCount = 0;
+    const history = {
+        dataset: {joesandboxHistory: historyURL},
+        replaceWith: () => { replaceCount += 1; },
+    };
     const form = {
+        action,
         elements: {namedItem: name => fields[name] ?? null},
         querySelector: selector => selector === "[type=submit]" ? submit : {},
         addEventListener: (event, handler) => { formEvents[event] = handler; },
@@ -88,24 +98,41 @@ test("JoeSandbox dialog requires system selection, disclosure, and fresh terms a
     const dialog = {
         querySelector: selector => selector === "[data-joesandbox-form]" ? form : {addEventListener() {}},
         addEventListener() {},
-        showModal() {},
+        showModal() { showCount += 1; },
+        close() { closeCount += 1; },
     };
     let open;
     const document = {
         querySelector: selector => ({
             "[data-joesandbox-dialog]": dialog,
+            "[data-joesandbox-history]": history,
             "[data-joesandbox-open]": {addEventListener: (_, callback) => { open = callback; }},
         })[selector],
         querySelectorAll: () => [],
         addEventListener() {},
     };
-    const fetch = async () => {
+    const requests = [];
+    const fetch = async (url, options) => {
+        requests.push(url);
         assert.equal(submit.disabled, true);
+        if (url === action) {
+            assert.equal(options.method, "POST");
+            return {status: 201, json: async () => ({submission_id: "123"})};
+        }
+        if (url === historyURL) return {ok: true, text: async () => "updated history"};
+        assert.equal(url, action + "/systems");
         return {ok: true, json: async () => ({systems: [{id: "vm", name: "VM"}]})};
     };
     const source = fs.readFileSync(path.join(__dirname, "../app/static/js/dropzone.js"), "utf8");
-    vm.runInNewContext(source, {document, fetch, AbortController, Option: class {}});
+    const DOMParser = class {
+        parseFromString(html) {
+            assert.equal(html, "updated history");
+            return {querySelector: () => history};
+        }
+    };
+    vm.runInNewContext(source, {document, fetch, AbortController, DOMParser, FormData: class {}, Option: class {}});
     await open();
+    assert.equal(showCount, 1);
     assert.equal(submit.disabled, true);
     fields.system_id.value = "vm";
     fields.terms_accepted.checked = true;
@@ -118,7 +145,43 @@ test("JoeSandbox dialog requires system selection, disclosure, and fresh terms a
     fields.terms_accepted.checked = true;
     formEvents.change();
     assert.equal(submit.disabled, false);
+    await formEvents.submit({preventDefault() {}});
+    await formEvents.submit({preventDefault() {}});
+    assert.deepEqual(requests, [action + "/systems", action, historyURL]);
+    assert.equal(replaceCount, 1);
+    assert.equal(closeCount, 1);
     await open();
     assert.equal(fields.terms_accepted.checked, false);
     assert.equal(submit.disabled, true);
+});
+
+test("shared Delete action confirms once and cancels the POST when declined", () => {
+    const listeners = [];
+    const document = {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: (type, handler) => {
+            if (type === "submit") listeners.push(handler);
+        },
+    };
+    let prompts = 0;
+    let prevented = 0;
+    let confirmed = false;
+    const window = {confirm: (message) => {
+        assert.equal(message, "Permanently delete this DropZone file?");
+        prompts += 1;
+        return confirmed;
+    }};
+    const source = fs.readFileSync(path.join(__dirname, "../app/static/js/dropzone.js"), "utf8");
+    vm.runInNewContext(source, {document, window});
+    assert.equal(listeners.length, 1);
+    const event = {
+        target: {matches: selector => selector === "[data-file-delete]"},
+        preventDefault: () => { prevented += 1; },
+    };
+    listeners[0](event);
+    confirmed = true;
+    listeners[0](event);
+    assert.equal(prompts, 2);
+    assert.equal(prevented, 1);
 });

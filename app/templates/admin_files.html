@@ -47,7 +47,7 @@
                     <td>{{ "%.2f"|format(file.size / 1048576) }} MiB</td>
                     <td class="hash">{{ file.sha256[:20] }}…</td>
                     <td>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M") }}</td>
-                    <td><a class="small-action" href="/admin/files/{{ file.id }}">DETAILS</a></td>
+                    {% include "components/file_listing_actions.html" %}
                 </tr>
             {% endfor %}
             </tbody>
