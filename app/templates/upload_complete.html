@@ -53,6 +53,11 @@
         </dd>
     </dl>
 
+    {% include "components/file_actions.html" %}
     <a class="button-secondary" href="/">UPLOAD ANOTHER</a>
 </section>
+{% if file_manage %}
+{% include "components/joesandbox_dialog.html" %}
+{% include "components/joesandbox_history.html" %}
+{% endif %}
 {% endblock %}

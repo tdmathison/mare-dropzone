@@ -311,12 +311,39 @@ async def web_upload(
     return upload_result(request, db, record)
 
 
+def file_action_context(db: Session, user: User | None, record: StoredFile) -> dict:
+    present = resolve_storage_file(record.stored_filename).is_file()
+    can_manage = bool(user and not user.must_change_password and has_feature(db, user, "files"))
+    context = {"file_present": present, "file_manage": can_manage, "joesandbox_action": False}
+    if not can_manage:
+        return context
+
+    joe = feature_state(db, JOESANDBOX)
+    can_submit = has_feature(db, user, "joesandbox_submit")
+    submissions = db.scalars(
+        select(JoeSandboxSubmission).where(JoeSandboxSubmission.file_id == record.id)
+        .order_by(JoeSandboxSubmission.submitted_at.desc(), JoeSandboxSubmission.id)
+    )
+    return {
+        **context,
+        "joesandbox_action": present and joe.operational and can_submit,
+        "joesandbox_terms_url": submission_terms_url(joe.options.api_url),
+        "joesandbox_refresh": joe.configured and can_submit,
+        "joesandbox_service": joe.options.api_url,
+        "joesandbox_submissions": [
+            (submission, submission_website(submission, joe.options.api_url))
+            for submission in submissions
+        ],
+    }
+
+
 def upload_result(request: Request, db: Session, record: StoredFile, acquisition: AcquisitionJob | None = None):
     return templates.TemplateResponse(
         request=request,
         name="upload_complete.html",
         context=template_context(
             request, db, file=record, acquisition=acquisition,
+            **file_action_context(db, session_user(request, db), record),
             download_url=request.url_for("download_file", token=record.download_token),
         ),
         headers={"Cache-Control": "no-store"},
@@ -1275,6 +1302,24 @@ def admin_delete_role(
     return RedirectResponse("/admin/roles", status_code=303)
 
 
+def confirmed_submission_counts(db: Session, files: list[StoredFile]) -> dict[str, int]:
+    if not files:
+        return {}
+    counts = db.execute(
+        select(JoeSandboxSubmission.file_id, func.count())
+        .where(
+            JoeSandboxSubmission.file_id.in_([file.id for file in files]),
+            or_(
+                JoeSandboxSubmission.state == "confirmed",
+                # Older confirmed history recorded an analysis ID without a local state.
+                JoeSandboxSubmission.state.is_(None) & (JoeSandboxSubmission.analysis_id != ""),
+            ),
+        )
+        .group_by(JoeSandboxSubmission.file_id)
+    )
+    return {file_id: count for file_id, count in counts}
+
+
 @app.get("/admin", response_class=HTMLResponse)
 def admin_dashboard(request: Request, db: Session = Depends(get_db)):
     user = session_user(request, db)
@@ -1308,6 +1353,7 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
             total_bytes=total_bytes,
             audit_count=audit_count,
             recent_files=recent_files,
+            submission_counts=confirmed_submission_counts(db, recent_files),
             recent_pastes=recent_pastes,
         ),
     )
@@ -1340,7 +1386,10 @@ def admin_files(request: Request, q: str = "", db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         request=request,
         name="admin_files.html",
-        context=template_context(request, db, files=records, query=clean_q),
+        context=template_context(
+            request, db, files=records, query=clean_q,
+            submission_counts=confirmed_submission_counts(db, records),
+        ),
     )
 
 
@@ -1359,13 +1408,6 @@ def admin_file_detail(file_id: str, request: Request, db: Session = Depends(get_
     record = db.get(StoredFile, file_id)
     if record is None:
         raise HTTPException(status_code=404, detail="File not found.")
-    path = resolve_storage_file(record.stored_filename)
-    present = path.is_file()
-    joe = feature_state(db, JOESANDBOX)
-    submissions = db.scalars(
-        select(JoeSandboxSubmission).where(JoeSandboxSubmission.file_id == record.id)
-        .order_by(JoeSandboxSubmission.submitted_at.desc(), JoeSandboxSubmission.id)
-    )
     return templates.TemplateResponse(
         request=request,
         name="admin_file_detail.html",
@@ -1373,15 +1415,7 @@ def admin_file_detail(file_id: str, request: Request, db: Session = Depends(get_
             request,
             db,
             file=record,
-            file_present=present,
-            joesandbox_action=present and joe.operational and has_feature(db, user, "joesandbox_submit"),
-            joesandbox_terms_url=submission_terms_url(joe.options.api_url),
-            joesandbox_refresh=joe.configured and has_feature(db, user, "joesandbox_submit"),
-            joesandbox_service=joe.options.api_url,
-            joesandbox_submissions=[
-                (submission, submission_website(submission, joe.options.api_url))
-                for submission in submissions
-            ],
+            **file_action_context(db, user, record),
             download_url=request.url_for("download_file", token=record.download_token),
         ),
     )

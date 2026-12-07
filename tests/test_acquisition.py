@@ -177,6 +177,13 @@ def test_web_and_api_acquire_and_reuse(enabled, monkeypatch):
         assert 'data-copy-target="download-url"' in result.text
         assert 'href="http://testserver/d/' in result.text
         assert "local.txt" not in result.text
+        assert ">DOWNLOAD</a>" in result.text
+        assert "data-file-delete" in result.text
+        detail_url = result.text.split('data-joesandbox-history="', 1)[1].split('"', 1)[0]
+        details = client.get(detail_url)
+        assert f'href="{detail_url}/download"' in result.text and f'href="{detail_url}/download"' in details.text
+        assert f'action="{detail_url}/delete"' in result.text and f'action="{detail_url}/delete"' in details.text
+        assert "data-joesandbox-open" not in result.text
         assert CREDENTIAL not in result.text
 
         token = issue_token(client, "files:acquire", "files:read")

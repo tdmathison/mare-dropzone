@@ -25,7 +25,7 @@
     {% if recent_files %}
     <div class="table-wrap">
         <table class="file-table">
-            <thead><tr><th>FILENAME</th><th>SIZE</th><th>SHA256</th><th>UPLOADED</th></tr></thead>
+            <thead><tr><th>FILENAME</th><th>SIZE</th><th>SHA256</th><th>UPLOADED</th><th></th></tr></thead>
             <tbody>
             {% for file in recent_files %}
                 <tr>
@@ -33,6 +33,7 @@
                     <td>{{ "%.2f"|format(file.size / 1048576) }} MiB</td>
                     <td class="hash">{{ file.sha256[:18] }}…</td>
                     <td>{{ file.uploaded_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                    {% include "components/file_listing_actions.html" %}
                 </tr>
             {% endfor %}
             </tbody>

@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import importlib
 import io
+import re
 import ssl
 import sys
 import zipfile
@@ -10,7 +11,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from starlette.datastructures import UploadFile
@@ -20,7 +21,7 @@ from test_smoke import create_admin
 
 from app import joesandbox, main
 from app.config import settings
-from app.database import SessionLocal, initialize_schema
+from app.database import SessionLocal, engine, initialize_schema
 from app.features import JOESANDBOX, feature_state
 from app.main import app
 from app.models import AuditEvent, FeatureSettings, JoeSandboxSubmission, Role, StoredFile, User
@@ -122,6 +123,8 @@ def test_file_dialog_authorization_and_history(transport, monkeypatch, caplog):
         login(client)
         upload = client.post("/upload", data={"csrf_token": csrf(client.get("/"))}, files={"sample": ("joe.txt", payload)})
         assert upload.status_code in {200, 201}
+        assert "data-file-delete" in upload.text
+        assert "data-joesandbox-open" not in upload.text
         with SessionLocal() as db:
             record = db.scalar(select(StoredFile).where(StoredFile.original_filename == "joe.txt"))
             file_id = record.id
@@ -137,6 +140,23 @@ def test_file_dialog_authorization_and_history(transport, monkeypatch, caplog):
         assert client.get(systems).json()["code"] == "disabled"
 
         assert save(client, enabled="on", api_url=API, credential=KEY).status_code == 200
+        immediate = client.post(
+            "/upload", data={"csrf_token": csrf(client.get("/"))},
+            files={"sample": ("joe-immediate.txt", payload)},
+        )
+        assert immediate.status_code == 200
+        assert immediate.text.count("data-joesandbox-dialog") == 1
+        assert immediate.text.count("data-file-delete") == 1
+        assert immediate.text.index(">DOWNLOAD</a>") < immediate.text.index(">DELETE</button>") < immediate.text.index("data-joesandbox-open")
+        immediate_detail = re.search(r'data-joesandbox-history="([^"]+)"', immediate.text)[1]
+        assert f'action="{immediate_detail}/joesandbox"' in immediate.text
+        assert client.get(f"{immediate_detail}/joesandbox/systems").status_code == 200
+        assert client.post(f"{immediate_detail}/delete", data={"csrf_token": "invalid"}).status_code == 403
+        deleted = client.post(
+            f"{immediate_detail}/delete", data={"csrf_token": csrf(immediate)}, follow_redirects=False,
+        )
+        assert deleted.status_code == 303
+        assert deleted.headers["location"].startswith("/admin/files?deleted=")
         page = client.get(detail)
         assert "<dialog" in page.text
         assert "Submit to JoeSandbox" in page.text
@@ -521,3 +541,112 @@ def test_terms_prompt_applies_to_cloud_and_explicit_custom_hosts(monkeypatch):
     assert joesandbox.submission_terms_url(SECOND_API) is None
     monkeypatch.setattr(settings, "joesandbox_accept_terms", True)
     assert joesandbox.submission_terms_url(SECOND_API) == joesandbox.submission_terms_url(API)
+
+
+def test_upload_only_and_anonymous_cannot_manage_upload_result():
+    with TestClient(app) as client:
+        create_admin()
+        with SessionLocal() as db:
+            role = Role(name="fixture-upload-only", permissions="upload")
+            db.add(role)
+            db.flush()
+            db.add(User(username="fixture-uploader", password_hash=hash_password("correct-horse-battery-staple"), role_id=role.id))
+            db.commit()
+        for username in (None, "fixture-uploader"):
+            if username:
+                login(client, username)
+            page = client.post(
+                "/upload", data={"csrf_token": csrf(client.get("/"))},
+                files={"sample": ("restricted-fixture.txt", b"Harmless upload fixture.")},
+            )
+            assert page.status_code == 200
+            assert ">DOWNLOAD</a>" in page.text
+            assert "data-file-delete" not in page.text
+            assert "data-joesandbox-dialog" not in page.text
+            assert "data-joesandbox-history" not in page.text
+
+
+def test_dashboard_and_files_share_details_and_confirmed_submission_counts():
+    with TestClient(app) as client:
+        create_admin()
+        login(client)
+        ids = {}
+        for label in ("plain", "pending", "multiple", "rejected"):
+            filename = f"listing-{label}.txt"
+            page = client.post(
+                "/upload", data={"csrf_token": csrf(client.get("/"))},
+                files={"sample": (filename, b"Harmless listing fixture.")},
+            )
+            assert page.status_code == 200
+            with SessionLocal() as db:
+                ids[label] = db.scalar(select(StoredFile.id).where(StoredFile.original_filename == filename))
+
+        with SessionLocal() as db:
+            assert not feature_state(db, JOESANDBOX).enabled
+            for label, analysis_id, state in [
+                ("pending", "", "confirmed"),
+                ("multiple", "", "confirmed"),
+                ("multiple", "101", "confirmed"),
+                ("multiple", "102", None),
+                ("rejected", "", "rejected"),
+            ]:
+                db.add(JoeSandboxSubmission(
+                    file_id=ids[label], submission_id=f"fixture-{label}-{analysis_id}",
+                    system_id="fixture", system_name="Fixture", username="tester",
+                    analysis_id=analysis_id, analysis_url="", state=state,
+                ))
+            for username, permissions in [("listing-dashboard-only", "dashboard"), ("listing-reader", "dashboard,files")]:
+                role = Role(name=username, permissions=permissions)
+                db.add(role)
+                db.flush()
+                db.add(User(username=username, password_hash=hash_password("correct-horse-battery-staple"), role_id=role.id))
+            db.commit()
+
+        queries = []
+
+        def capture(_conn, _cursor, statement, _params, _context, _executemany):
+            if "joesandbox_submissions" in statement:
+                queries.append(statement)
+
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            for route in ("/admin", "/admin/files?q=listing-"):
+                queries.clear()
+                page = client.get(route)
+                assert page.status_code == 200
+                assert len(queries) == 1
+                assert "GROUP BY" in queries[0]
+                for label, file_id in ids.items():
+                    count_label = {"pending": "1 JoeSandbox submission", "multiple": "3 JoeSandbox submissions"}.get(label)
+                    action = f'<a class="small-action" href="/admin/files/{file_id}"'
+                    if count_label:
+                        action += f' title="{count_label}" aria-label="Details, {count_label}"'
+                    assert page.text.count(f"{action}>DETAILS</a>") == 1
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+
+        client.cookies.clear()
+        login(client, "listing-reader")
+        assert "3 JoeSandbox submissions" in client.get("/admin").text
+        detail = client.get(f"/admin/files/{ids['multiple']}")
+        assert detail.status_code == 200
+        assert "JoeSandbox Submissions" in detail.text
+
+        client.cookies.clear()
+        login(client, "listing-dashboard-only")
+        page = client.get("/admin")
+        assert page.status_code == 200
+        assert "JoeSandbox submission" not in page.text
+        assert "/admin/files/" not in page.text
+        assert client.get("/admin/files").status_code == 403
+        assert client.get(f"/admin/files/{ids['multiple']}").status_code == 403
+
+        client.cookies.clear()
+        login(client)
+        for file_id in ids.values():
+            detail = client.get(f"/admin/files/{file_id}")
+            assert detail.status_code == 200
+            assert client.post(
+                f"/admin/files/{file_id}/delete", data={"csrf_token": csrf(detail)},
+                follow_redirects=False,
+            ).status_code == 303
