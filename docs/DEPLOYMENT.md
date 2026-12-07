@@ -449,3 +449,14 @@ DropZone uses JoeSandbox's multipart submission API after an authorized analyst 
 6. A confirmed response records the submission ID. Use **Refresh analysis** to look up the WebID and website analysis ID. Refresh is a read-only provider operation and remains available to authorized users when new submissions are disabled. Existing links use the HTTPS service recorded at submission time, subject to the outbound allowlist. History rows created before service binding remain visible.
 
 The application makes one submission request per confirmation. After an uncertain outcome or failure to persist a provider-confirmed submission, check JoeSandbox before attempting another submission. [JoeSandbox Python SDK](https://github.com/joesecurity/jbxapi/blob/master/docs/api.md)
+
+## Private file links
+
+Upload and acquisition results offer separate bearer links for download and read-only File Details. The details link grants read-only access to that file's metadata and download link by default. It does not grant access to the inventory, authenticated JoeSandbox history, or deletion. Deleting the file invalidates both links. Upgrading adds a nullable, uniquely indexed details token column. Existing download tokens remain unchanged. A legacy file receives a details token when its authorized result or authenticated File Details page is opened.
+
+DropZone builds links using the validated request host and scheme. The supplied NGINX configuration forwards the configured public server name and HTTPS scheme to Uvicorn. For an existing installation, apply the bearer URL logging changes from `deploy/nginx-dropzone.conf` to the active site configuration. If you use another reverse proxy or request logger, exclude or redact `/d/` and `/f/` request targets and never log response bodies for these routes.
+
+
+**Anonymous JoeSandbox access** is off by default. Administrators can opt in under **Settings → Features → JoeSandbox Submissions**. When enabled, holders of existing or new Private File Details links can request analysis of the linked file, subject to the feature toggle, server-side CSRF checks, external-disclosure confirmation, and any required JoeSandbox terms. Private Download URLs remain download-only. Review provider entitlements, sample-sharing terms, and your organization's external disclosure policy before enabling access.
+
+DropZone reserves each anonymous submission attempt in the audit log before contacting JoeSandbox. It allows one attempt per file, two per source IP per rolling hour, and five total per rolling day. An attempt counts even if JoeSandbox rejects it or its outcome is uncertain. Opening the system picker is limited to ten requests per source IP and thirty total per rolling hour. Keep the trusted reverse proxy client-IP configuration and retain quota audit entries for these limits to function across restarts.

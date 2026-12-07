@@ -46,18 +46,17 @@
         <dd class="hash">{{ file.archive_password }}</dd>
         {% endif %}
 
-        <dt>Download URL</dt>
-        <dd class="link-copy-row">
-            <a id="download-url" class="hash link-copy-value" href="{{ download_url }}">{{ download_url }}</a>
-            <button class="copy-button" type="button" data-copy-target="download-url">COPY</button>
-        </dd>
+        {% include "components/private_file_links.html" %}
     </dl>
 
+    {% if not current_user %}
+    <p class="form-note">Save both private links. Anonymous users cannot browse the DropZone file inventory.</p>
+    {% endif %}
     {% include "components/file_actions.html" %}
     <a class="button-secondary" href="/">UPLOAD ANOTHER</a>
 </section>
-{% if file_manage %}
 {% include "components/joesandbox_dialog.html" %}
+{% if file_manage %}
 {% include "components/joesandbox_history.html" %}
 {% endif %}
 {% endblock %}

@@ -176,6 +176,8 @@ def test_web_and_api_acquire_and_reuse(enabled, monkeypatch):
         assert "Password-protected ZIP" in result.text
         assert 'data-copy-target="download-url"' in result.text
         assert 'href="http://testserver/d/' in result.text
+        assert 'href="http://testserver/f/' in result.text
+        assert 'data-copy-target="file-details-url"' in result.text
         assert "local.txt" not in result.text
         assert ">DOWNLOAD</a>" in result.text
         assert "data-file-delete" in result.text

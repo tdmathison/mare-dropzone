@@ -3,3 +3,8 @@
 {% with credential_id="joesandbox-credential", credential_label="JoeSandbox API Key" %}
 {% include "components/feature_credential.html" %}
 {% endwith %}
+<label class="toggle-row">
+    <input type="checkbox" name="allow_anonymous" {% if feature.options.allow_anonymous %}checked{% endif %}>
+    <span>Allow anonymous JoeSandbox access</span>
+</label>
+<p class="form-note">Anyone with a Private File Details link can use one anonymous submission attempt for that file. Requests count against the configured JoeSandbox account.</p>

@@ -1,8 +1,10 @@
 import hashlib
+import logging
+import re
 import secrets
 from dataclasses import replace
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -39,8 +41,8 @@ from .joesandbox import (
 from .ingestion import get_application_settings, register_upload
 from .config import settings
 from .database import SessionLocal, initialize_schema
-from .models import AcquisitionJob, AcquisitionTokenOwner, ApiToken, ApplicationSettings, AuditEvent, JoeSandboxSubmission, Paste, Role, StoredFile, User, utcnow
-from .middleware import SecurityHeadersMiddleware
+from .models import AcquisitionJob, AcquisitionTokenOwner, ApiToken, ApplicationSettings, AuditEvent, FeatureSettings, JoeSandboxSubmission, Paste, Role, StoredFile, User, utcnow
+from .middleware import SecurityHeadersMiddleware, private_file_access_log_filter
 from .access import default_landing_path, get_permissions, get_role, has_feature, require_feature
 from .rbac import (
     ADMINISTRATOR_ROLE,
@@ -103,6 +105,7 @@ PASTE_SYNTAXES = (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.validate_runtime()
+    logging.getLogger("uvicorn.access").addFilter(private_file_access_log_filter)
     settings.storage_path.mkdir(parents=True, exist_ok=True)
 
     if settings.database_url.startswith("sqlite:///"):
@@ -311,11 +314,36 @@ async def web_upload(
     return upload_result(request, db, record)
 
 
-def file_action_context(db: Session, user: User | None, record: StoredFile) -> dict:
+ANONYMOUS_JOE_SUBMIT = "JOESANDBOX_ANONYMOUS_SUBMISSION_ATTEMPT"
+ANONYMOUS_JOE_DISCOVERY = "JOESANDBOX_ANONYMOUS_SYSTEMS_REQUESTED"
+
+
+def anonymous_joe_enabled(state: FeatureState) -> bool:
+    return state.operational and state.options.allow_anonymous
+
+
+def anonymous_joe_attempts(file_id: str):
+    return select(AuditEvent.id).where(
+        AuditEvent.event_type == ANONYMOUS_JOE_SUBMIT, AuditEvent.file_id == file_id,
+    )
+
+
+def file_action_context(
+    request: Request, db: Session, user: User | None, record: StoredFile, *, private_view: bool = False,
+) -> dict:
     present = resolve_storage_file(record.stored_filename).is_file()
-    can_manage = bool(user and not user.must_change_password and has_feature(db, user, "files"))
+    can_manage = bool(not private_view and user and not user.must_change_password and has_feature(db, user, "files"))
     context = {"file_present": present, "file_manage": can_manage, "joesandbox_action": False}
     if not can_manage:
+        if user is None and present and record.details_token:
+            joe = feature_state(db, JOESANDBOX)
+            if anonymous_joe_enabled(joe) and db.scalar(anonymous_joe_attempts(record.id).limit(1)) is None:
+                context.update(
+                    joesandbox_action=True,
+                    joesandbox_anonymous=True,
+                    joesandbox_submit_url=request.url_for("anonymous_joesandbox_submit", token=record.details_token).path,
+                    joesandbox_terms_url=submission_terms_url(joe.options.api_url),
+                )
         return context
 
     joe = feature_state(db, JOESANDBOX)
@@ -327,6 +355,7 @@ def file_action_context(db: Session, user: User | None, record: StoredFile) -> d
     return {
         **context,
         "joesandbox_action": present and joe.operational and can_submit,
+        "joesandbox_submit_url": request.url_for("file_joesandbox_submit", file_id=record.id).path,
         "joesandbox_terms_url": submission_terms_url(joe.options.api_url),
         "joesandbox_refresh": joe.configured and can_submit,
         "joesandbox_service": joe.options.api_url,
@@ -337,14 +366,33 @@ def file_action_context(db: Session, user: User | None, record: StoredFile) -> d
     }
 
 
+def private_file_urls(request: Request, record: StoredFile) -> dict:
+    return {
+        "download_url": request.url_for("download_file", token=record.download_token),
+        "details_url": request.url_for("private_file_detail", token=record.details_token),
+    }
+
+
+def issue_legacy_details_token(db: Session, record: StoredFile) -> None:
+    if record.details_token is not None:
+        return
+    db.execute(
+        update(StoredFile).where(StoredFile.id == record.id, StoredFile.details_token.is_(None))
+        .values(details_token=secrets.token_urlsafe(32))
+    )
+    db.commit()
+    db.refresh(record)
+
+
 def upload_result(request: Request, db: Session, record: StoredFile, acquisition: AcquisitionJob | None = None):
+    issue_legacy_details_token(db, record)
     return templates.TemplateResponse(
         request=request,
         name="upload_complete.html",
         context=template_context(
             request, db, file=record, acquisition=acquisition,
-            **file_action_context(db, session_user(request, db), record),
-            download_url=request.url_for("download_file", token=record.download_token),
+            **file_action_context(request, db, session_user(request, db), record),
+            **private_file_urls(request, record),
         ),
         headers={"Cache-Control": "no-store"},
     )
@@ -476,6 +524,33 @@ def download_file(token: str, request: Request, db: Session = Depends(get_db)):
         media_type="application/octet-stream",
         filename=download_filename(record.original_filename, record.is_archived),
         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+    )
+
+
+def private_file_for_token(db: Session, token: str) -> StoredFile:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", token):
+        raise HTTPException(status_code=404, detail="File not found.")
+    record = db.scalar(select(StoredFile).where(StoredFile.details_token == token))
+    if record is None:
+        raise HTTPException(status_code=404, detail="File not found.")
+    return record
+
+
+@app.get("/f/{token}", response_class=HTMLResponse, include_in_schema=False)
+def private_file_detail(token: str, request: Request, db: Session = Depends(get_db)):
+    record = private_file_for_token(db, token)
+    actions = file_action_context(request, db, session_user(request, db), record, private_view=True)
+    return templates.TemplateResponse(
+        request=request, name="admin_file_detail.html",
+        context={
+            "app_name": settings.app_name,
+            "current_user": None,
+            "private_file_view": True,
+            "file": record,
+            "csrf_token": get_csrf_token(request) if actions["joesandbox_action"] else None,
+            **actions,
+            **private_file_urls(request, record),
+        },
     )
 
 
@@ -721,7 +796,9 @@ async def save_feature(feature_id: str, request: Request, db: Session = Depends(
         state = feature_state(db, feature_id)
         options = state.options
         values = options.model_dump()
-        if any(key in form for key in values if not isinstance(values[key], bool)):
+        if any(key in form for key in values if not isinstance(values[key], bool)) or (
+            feature_id == JOESANDBOX and "allow_anonymous" in form
+        ):
             for key in values:
                 if isinstance(values[key], bool):
                     values[key] = form.get(key) == "on"
@@ -1408,6 +1485,7 @@ def admin_file_detail(file_id: str, request: Request, db: Session = Depends(get_
     record = db.get(StoredFile, file_id)
     if record is None:
         raise HTTPException(status_code=404, detail="File not found.")
+    issue_legacy_details_token(db, record)
     return templates.TemplateResponse(
         request=request,
         name="admin_file_detail.html",
@@ -1415,8 +1493,8 @@ def admin_file_detail(file_id: str, request: Request, db: Session = Depends(get_
             request,
             db,
             file=record,
-            **file_action_context(db, user, record),
-            download_url=request.url_for("download_file", token=record.download_token),
+            **file_action_context(request, db, user, record),
+            **private_file_urls(request, record),
         ),
     )
 
@@ -1466,6 +1544,81 @@ async def file_joesandbox_submit(
     terms_document: str = Form(""), db: Session = Depends(get_db),
 ):
     actor, record, state = joesandbox_file_access(file_id, request, db)
+    return await submit_file_to_joesandbox(
+        request, db, actor, record, state, csrf_token, system_id, confirmed, terms_accepted, terms_document,
+    )
+
+
+def anonymous_joe_access(request: Request, db: Session, token: str) -> tuple[StoredFile, FeatureState]:
+    if session_user(request, db) is not None:
+        raise HTTPException(status_code=403, detail="Use authenticated File Details to submit while signed in.")
+    record = private_file_for_token(db, token)
+    if not resolve_storage_file(record.stored_filename).is_file():
+        raise HTTPException(status_code=404, detail="Stored file not found.")
+    state = feature_state(db, JOESANDBOX)
+    if not anonymous_joe_enabled(state):
+        raise HTTPException(status_code=403, detail="Anonymous JoeSandbox access is unavailable.")
+    return record, state
+
+
+def reserve_anonymous_joe_request(
+    request: Request, db: Session, record: StoredFile, state: FeatureState, *, submission: bool,
+) -> None:
+    # Serialize reservations against each other and settings changes. The
+    # audit entry commits before any provider request and survives restarts.
+    locked = db.execute(
+        update(FeatureSettings).where(
+            FeatureSettings.feature_id == JOESANDBOX, FeatureSettings.revision == state.revision,
+        ).values(revision=FeatureSettings.revision)
+    ).rowcount
+    if locked != 1:
+        raise HTTPException(status_code=409, detail="JoeSandbox settings changed. Reopen File Details.")
+    if db.scalar(anonymous_joe_attempts(record.id).limit(1)) is not None:
+        raise HTTPException(status_code=409, detail="This file has already used its anonymous JoeSandbox submission attempt.")
+
+    event = ANONYMOUS_JOE_SUBMIT if submission else ANONYMOUS_JOE_DISCOVERY
+    now = utcnow()
+    hour = now - timedelta(hours=1)
+    window = now - timedelta(days=1) if submission else hour
+    counts = select(func.count()).select_from(AuditEvent).where(AuditEvent.event_type == event)
+    address_count = db.scalar(counts.where(AuditEvent.created_at >= hour, AuditEvent.source_ip == client_ip(request)))
+    total_count = db.scalar(counts.where(AuditEvent.created_at >= window))
+    if address_count >= (2 if submission else 10) or total_count >= (5 if submission else 30):
+        raise HTTPException(status_code=429, detail="Anonymous JoeSandbox request limit reached. Try again later.")
+    record_event(db, request, event, username="anonymous", file_id=record.id)
+
+
+@app.get("/f/{token}/joesandbox/systems", include_in_schema=False)
+async def anonymous_joesandbox_systems(request: Request, token: str, db: Session = Depends(get_db)):
+    record, state = anonymous_joe_access(request, db, token)
+    validate_csrf(request, request.headers.get("X-CSRF-Token"))
+    reserve_anonymous_joe_request(request, db, record, state, submission=False)
+    try:
+        systems = await joesandbox_systems(state)
+    except JoeSandboxError as error:
+        return joesandbox_error(error)
+    return JSONResponse({"systems": systems})
+
+
+@app.post("/f/{token}/joesandbox", include_in_schema=False)
+async def anonymous_joesandbox_submit(
+    token: str, request: Request, csrf_token: str = Form(...),
+    system_id: str = Form(...), confirmed: str = Form(""), terms_accepted: str = Form(""),
+    terms_document: str = Form(""), db: Session = Depends(get_db),
+):
+    record, state = anonymous_joe_access(request, db, token)
+    return await submit_file_to_joesandbox(
+        request, db, "anonymous", record, state, csrf_token, system_id, confirmed, terms_accepted, terms_document,
+        anonymous=True,
+    )
+
+
+async def submit_file_to_joesandbox(
+    request: Request, db: Session, actor: str, record: StoredFile, state: FeatureState,
+    csrf_token: str, system_id: str, confirmed: str, terms_accepted: str, terms_document: str,
+    *, anonymous: bool = False,
+):
+    file_id = record.id
     validate_csrf(request, csrf_token)
     if confirmed != "yes":
         raise HTTPException(status_code=422, detail="Confirm external disclosure before submitting.")
@@ -1474,7 +1627,10 @@ async def file_joesandbox_submit(
         raise HTTPException(status_code=422, detail="Accept the JoeSandbox Terms and Conditions before submitting.")
     if terms_url and terms_document != terms_url:
         raise HTTPException(status_code=422, detail="Reopen the submission dialog and review the current JoeSandbox Terms and Conditions.")
-    record_event(db, request, "JOESANDBOX_SUBMISSION_REQUESTED", username=actor, file_id=file_id)
+    if anonymous:
+        reserve_anonymous_joe_request(request, db, record, state, submission=True)
+    else:
+        record_event(db, request, "JOESANDBOX_SUBMISSION_REQUESTED", username=actor, file_id=file_id)
     try:
         systems = await joesandbox_systems(state)
         selected = next((system for system in systems if system["id"] == system_id), None)
@@ -1503,6 +1659,8 @@ async def file_joesandbox_submit(
         )
     except JoeSandboxError as error:
         record_event(db, request, "JOESANDBOX_SUBMISSION_FAILED", username=actor, file_id=file_id, detail=error.code)
+        if anonymous and error.code == "submission_rejected":
+            return joesandbox_error(JoeSandboxError(error.code, "JoeSandbox rejected the submission.", error.status))
         return joesandbox_error(error)
 
     submission_id = submission.submission_id
@@ -1860,7 +2018,7 @@ def admin_api_revoke_token(
     if token is None:
         raise HTTPException(status_code=404, detail="API token not found.")
     if token.revoked_at is None:
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         token.revoked_at = datetime.now(timezone.utc)
         db.commit()
         record_event(

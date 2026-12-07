@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 import stat
 import time
 from threading import Event
@@ -11,11 +12,12 @@ from sqlalchemy import select
 
 from test_acquisition import ACQUIRE, CREDENTIAL, SHA256, WEB_ACQUIRE, csrf, issue_token, login, mock_provider, poll
 from test_smoke import create_admin
+from test_private_file_details import private_link
 
-from app import virustotal
+from app import main, virustotal
 from app.config import settings
 from app.database import SessionLocal
-from app.features import feature_state
+from app.features import JOESANDBOX, JoeSandboxOptions, feature_state
 from app.main import app
 from app.models import AuditEvent, FeatureSettings, Role, User
 from app.rbac import USER_ROLE
@@ -200,12 +202,33 @@ def test_anonymous_ownership_limits_and_live_disable(monkeypatch):
         url = response.headers["location"]
         result = poll(client, url)
         assert "VirusTotal" in result.text
+        details_link = private_link(result, "file-details-url")
+        download_link = private_link(result, "download-url")
+        assert "data-file-delete" not in result.text and "data-joesandbox-open" not in result.text
+
+        def anonymous_joe_config(db, feature_id="virustotal"):
+            state = feature_state(db, feature_id)
+            if feature_id == JOESANDBOX:
+                return replace(
+                    state, enabled=True, credential=SecretStr("mock-anonymous-joe-key"), availability="operational",
+                    options=JoeSandboxOptions(api_url="https://jbxcloud.joesecurity.org/api", allow_anonymous=True),
+                )
+            return state
+
+        with monkeypatch.context() as changes:
+            changes.setattr(main, "feature_state", anonymous_joe_config)
+            allowed = client.get(url)
+            assert allowed.text.count("data-joesandbox-dialog") == 1
+            assert "data-file-delete" not in allowed.text
+            assert "mock-anonymous-joe-key" not in allowed.text
         anonymous_cookie = client.cookies.get("dropzone_session")
         assert len(calls) == 3
 
         client.cookies.clear()
         stranger = client.get("/?mode=virustotal")
         assert client.get(url).status_code == 404
+        assert client.get(details_link).status_code == 200
+        assert client.get(download_link).status_code == 200
         denied = client.post(
             WEB_ACQUIRE, data={"file_hash": SHA256, "csrf_token": csrf(stranger)},
             headers={"X-Forwarded-For": "192.0.2.4"},
@@ -374,6 +397,17 @@ def test_unreadable_credential_has_distinct_status_and_error():
 def test_ui_saved_key_powers_documented_redirect_and_verified_result(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="uvicorn.error.dropzone.virustotal")
     calls = mock_provider(monkeypatch, redirect_host="vtsamples.commondatastorage.googleapis.com")
+
+    def configured_features(db, feature_id="virustotal"):
+        state = feature_state(db, feature_id)
+        if feature_id == JOESANDBOX:
+            return replace(
+                state, enabled=True, credential=SecretStr("mock-joe-key"), availability="operational",
+                options=JoeSandboxOptions(api_url="https://jbxcloud.joesecurity.org/api"),
+            )
+        return state
+
+    monkeypatch.setattr(main, "feature_state", configured_features)
     with TestClient(app) as client:
         create_admin()
         with SessionLocal() as db:
@@ -394,6 +428,9 @@ def test_ui_saved_key_powers_documented_redirect_and_verified_result(monkeypatch
         result = poll(client, accepted.headers["location"])
         assert "<dd>VirusTotal</dd>" in result.text
         assert SHA256 in result.text and 'href="http://testserver/d/' in result.text
+        assert private_link(result, "file-details-url").startswith("http://testserver/f/")
+        assert "data-file-delete" in result.text and "data-joesandbox-open" in result.text
+        assert "mock-joe-key" not in result.text
         assert CREDENTIAL not in result.text
         assert len(calls) == 3
         assert "operation=authorize_download http_status=302" in caplog.text

@@ -3,7 +3,7 @@
     <h2 id="joesandbox-title">Submit to JoeSandbox</h2>
     <p>{{ file.original_filename }} · {{ file.size }} bytes</p>
     <p>Submitting discloses the original file to the configured JoeSandbox service under the organization's external disclosure policy.</p>
-    <form action="/admin/files/{{ file.id }}/joesandbox" method="post" data-joesandbox-form>
+    <form action="{{ joesandbox_submit_url }}" method="post" data-joesandbox-form{% if joesandbox_anonymous %} data-joesandbox-anonymous{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <label>
             Analysis system
