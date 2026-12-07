@@ -72,6 +72,56 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="button-danger" type="submit">DELETE</button>
         </form>
+        {% if joesandbox_action %}
+        <button type="button" class="button-secondary" data-joesandbox-open>Submit to JoeSandbox</button>
+        {% endif %}
     </div>
+</section>
+{% if joesandbox_action %}
+<dialog class="panel auth-panel" aria-labelledby="joesandbox-title" data-joesandbox-dialog>
+    <h2 id="joesandbox-title">Submit to JoeSandbox</h2>
+    <p>{{ file.original_filename }} · {{ file.size }} bytes</p>
+    <p>File submission is currently unavailable. A submission would disclose the file to the configured JoeSandbox service under the organization's external disclosure policy.</p>
+    <form action="/admin/files/{{ file.id }}/joesandbox" method="post" data-joesandbox-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>
+            Analysis system
+            <select name="system_id" required disabled></select>
+        </label>
+        <p role="status" data-joesandbox-status></p>
+        <label class="toggle-row">
+            <input type="checkbox" name="confirmed" value="yes" required>
+            <span>I am authorized to disclose this file to JoeSandbox.</span>
+        </label>
+        <div class="action-row">
+            <button type="submit" disabled>Submit Analysis</button>
+            <button type="button" class="button-secondary" data-joesandbox-cancel>Cancel</button>
+        </div>
+    </form>
+</dialog>
+{% endif %}
+<section class="panel" aria-labelledby="joesandbox-history">
+    <h2 id="joesandbox-history">JoeSandbox Submissions</h2>
+    {% if joesandbox_submissions %}
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Submission ID</th><th>Analysis ID</th><th>Analysis System</th><th>Submitted By</th><th>Submission Date</th><th>View Analysis</th></tr></thead>
+            <tbody>
+            {% for submission, link in joesandbox_submissions %}
+                <tr>
+                    <td>{{ submission.submission_id or "Unavailable" }}</td>
+                    <td>{{ submission.analysis_id or "Pending" }}</td>
+                    <td>{{ submission.system_name }}</td>
+                    <td>{{ submission.username }}</td>
+                    <td>{{ submission.submitted_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</td>
+                    <td>{% if link %}<a href="{{ link }}" target="_blank" rel="noopener noreferrer">View Analysis</a>{% elif submission.analysis_id %}Unavailable{% else %}Pending{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>No JoeSandbox submissions for this file.</p>
+    {% endif %}
 </section>
 {% endblock %}

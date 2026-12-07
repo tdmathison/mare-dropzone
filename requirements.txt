@@ -10,3 +10,4 @@ pwdlib[argon2]>=0.2,<1
 itsdangerous>=2.2,<3
 httpx>=0.28,<1
 pyzipper>=0.4,<0.5
+pycryptodomex>=3.20,<4

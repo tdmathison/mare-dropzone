@@ -3,6 +3,7 @@ FEATURES = {
     "files": "Files",
     "pastes": "Pastes",
     "upload": "Upload",
+    "joesandbox_submit": "Submit files to JoeSandbox",
     "acquire": "Acquire files from VirusTotal",
     "api": "API",
     "audit": "Audit",

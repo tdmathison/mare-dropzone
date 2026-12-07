@@ -72,6 +72,8 @@ document.querySelectorAll("[data-feature-test-url]").forEach((button) => {
             csrf_token: form.elements.namedItem("csrf_token").value,
             credential: form.elements.namedItem("credential").value,
         });
+        const apiUrl = form.elements.namedItem("api_url");
+        if (apiUrl) body.set("api_url", apiUrl.value);
         button.disabled = true;
         status.textContent = "Testing connection…";
         try {
@@ -87,3 +89,59 @@ document.querySelectorAll("[data-feature-test-url]").forEach((button) => {
         }
     });
 });
+
+const joeDialog = document.querySelector("[data-joesandbox-dialog]");
+if (joeDialog) {
+    const form = joeDialog.querySelector("[data-joesandbox-form]");
+    const system = form.elements.namedItem("system_id");
+    const submit = form.querySelector("[type=submit]");
+    const status = form.querySelector("[data-joesandbox-status]");
+    let discovery;
+    let submitting = false;
+    document.querySelector("[data-joesandbox-open]").addEventListener("click", async () => {
+        const controller = new AbortController();
+        discovery = controller;
+        form.reset();
+        system.replaceChildren();
+        system.disabled = submit.disabled = true;
+        status.textContent = "Loading analysis systems…";
+        joeDialog.showModal();
+        try {
+            const response = await fetch(form.action + "/systems", {signal: controller.signal});
+            const result = await response.json();
+            if (controller.signal.aborted) return;
+            if (!response.ok) {
+                status.textContent = result.message || result.detail || "Analysis systems are unavailable.";
+                return;
+            }
+            system.add(new Option("Choose an analysis system", ""));
+            for (const entry of result.systems) system.add(new Option(entry.name, entry.id));
+            system.disabled = submit.disabled = false;
+            status.textContent = "";
+        } catch {
+            if (!controller.signal.aborted) status.textContent = "Could not load JoeSandbox analysis systems.";
+        }
+    });
+    joeDialog.addEventListener("close", () => discovery?.abort());
+    joeDialog.addEventListener("cancel", (event) => {
+        if (submitting) event.preventDefault();
+    });
+    joeDialog.querySelector("[data-joesandbox-cancel]").addEventListener("click", () => {
+        if (!submitting) joeDialog.close();
+    });
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (submitting || submit.disabled) return;
+        submitting = submit.disabled = true;
+        status.textContent = "Checking submission availability…";
+        try {
+            const response = await fetch(form.action, {method: "POST", body: new FormData(form)});
+            const result = await response.json();
+            status.textContent = result.message || result.detail || "DropZone could not confirm the submission.";
+        } catch {
+            status.textContent = "DropZone could not confirm the submission. Check before trying again.";
+        } finally {
+            submitting = false;
+        }
+    });
+}

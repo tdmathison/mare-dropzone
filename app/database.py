@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -30,3 +30,17 @@ if is_sqlite:
 
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+
+def initialize_schema(bind=engine) -> None:
+    with bind.begin() as connection:
+        if connection.dialect.name == "sqlite":
+            # Serialize the schema check and migration across simultaneous starters.
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.create_all(bind=connection)
+        columns = inspect(connection).get_columns("joesandbox_submissions")
+        if not any(column["name"] == "submission_id" for column in columns):
+            connection.exec_driver_sql(
+                "ALTER TABLE joesandbox_submissions ADD COLUMN submission_id VARCHAR(128)"
+            )
