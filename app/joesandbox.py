@@ -338,7 +338,11 @@ async def submit_sample(
 ) -> httpx.Response:
     return await _post(
         api_url, credential, "/v2/submission/new",
-        {"systems[]": system_id, "accept-tac": "1" if terms_accepted else "0"},
+        {
+            "systems[]": system_id,
+            "accept-tac": "1" if terms_accepted else "0",
+            "comments": "MARE DZ",
+        },
         files={"sample": (filename, sample, "application/octet-stream")},
     )
 

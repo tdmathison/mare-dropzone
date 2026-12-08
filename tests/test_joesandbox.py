@@ -235,7 +235,7 @@ def test_file_dialog_authorization_and_history(transport, monkeypatch, caplog):
 
         for submission_id in ("submission-1001", "submission-1002", "1003"):
             state["submit"] = httpx.Response(200, json={"data": {"submission_id": submission_id}})
-            accepted = client.post(submit, data=form)
+            accepted = client.post(submit, data={**form, "comments": "browser-override"})
             assert accepted.status_code == 201, accepted.text
             assert accepted.json()["submission_id"] == submission_id
         multipart = requests[-1].content
@@ -243,6 +243,9 @@ def test_file_dialog_authorization_and_history(transport, monkeypatch, caplog):
         assert b'name="systems[]"' in multipart and b"custom-system" in multipart
         assert b'name="sample"; filename="joe.txt"' in multipart
         assert b'name="accept-tac"\r\n\r\n1\r\n' in multipart
+        assert multipart.count(b'name="comments"') == 1
+        assert b'name="comments"\r\n\r\nMARE DZ\r\n' in multipart
+        assert b"browser-override" not in multipart
         with SessionLocal() as db:
             acceptance = db.scalar(select(AuditEvent).where(
                 AuditEvent.file_id == file_id, AuditEvent.event_type == "JOESANDBOX_TERMS_ACCEPTED",
@@ -727,7 +730,11 @@ def test_anonymous_joesandbox_is_opt_in_file_specific_and_bounded(transport):
         form.update(terms_accepted="yes", terms_document=terms)
 
         provider["submit"] = httpx.Response(200, json={"data": {"submission_id": "anonymous-1001"}})
-        response = client.post(submit, data=form)
+        response = client.post(submit, data={**form, "comments": "browser-override"})
+        multipart = requests[-1].content
+        assert multipart.count(b'name="comments"') == 1
+        assert b'name="comments"\r\n\r\nMARE DZ\r\n' in multipart
+        assert b"browser-override" not in multipart
         assert response.status_code == 201
         assert KEY not in response.text
         before = len(requests)
